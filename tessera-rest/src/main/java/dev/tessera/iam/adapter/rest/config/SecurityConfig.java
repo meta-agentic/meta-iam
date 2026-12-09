@@ -36,6 +36,10 @@ public interface SecurityConfig {
      */
     Optional<String> declarationFile();
 
+    /** The largest security declaration file read, in bytes; a larger one fails startup. */
+    @WithDefault("1048576")
+    long declarationMaxBytes();
+
     /**
      * The parsed minimum.
      *

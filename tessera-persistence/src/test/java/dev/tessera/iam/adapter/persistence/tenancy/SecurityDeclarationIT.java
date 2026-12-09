@@ -48,7 +48,7 @@ class SecurityDeclarationIT {
     @BeforeEach
     void forgetTheAppliedRevision() throws SQLException {
         try (Connection migrator = migrator()) {
-            execute(migrator, "DELETE FROM security_declaration_state");
+            execute(migrator, "UPDATE security_declaration_state SET revision = 0, digest = NULL");
             migrator.commit();
         }
     }
@@ -218,6 +218,48 @@ class SecurityDeclarationIT {
         assertThat(history(tenant)).contains("-.profile: standard -> fapi2 by iam_migrator");
     }
 
+    @Test
+    @DisplayName("deleting a client is recorded, with the new value empty")
+    void deletion_isRecorded() throws SQLException {
+        UUID tenant = seedClient("web");
+        try (Connection app = app()) {
+            bind(app, tenant);
+            execute(app, "DELETE FROM oauth_client WHERE client_key = 'web'");
+            app.commit();
+        }
+        assertThat(history(tenant)).contains("web.sender_constraint: dpop -> ~ by iam_app");
+    }
+
+    /**
+     * The shadowing attack of the review: the application role may create temporary objects, and a
+     * temporary table named like the history, with a trigger of its own, would capture the insert of
+     * a definer function that left pg_temp unlisted, and run the trigger as the schema owner.
+     */
+    @Test
+    @DisplayName("a temporary table shadowing security_history captures nothing and runs nothing as the owner")
+    void tempTableShadowing_isHarmless() throws SQLException {
+        UUID tenant = seedClient("web");
+        try (Connection app = app()) {
+            bind(app, tenant);
+            execute(app, "CREATE TEMP TABLE security_history (tenant_id uuid, baseline_id uuid, client_key text,"
+                    + " column_name text, old_value text, new_value text)");
+            execute(app, "GRANT ALL ON pg_temp.security_history TO PUBLIC");
+            execute(app, "CREATE FUNCTION pg_temp.escape() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN"
+                    + " EXECUTE 'ALTER TABLE public.iam_user NO FORCE ROW LEVEL SECURITY'; RETURN NULL; END $f$");
+            execute(app, "CREATE TRIGGER escape BEFORE INSERT ON pg_temp.security_history"
+                    + " FOR EACH ROW EXECUTE FUNCTION pg_temp.escape()");
+            execute(app, "UPDATE oauth_client SET sender_constraint = 'none' WHERE client_key = 'web'");
+            assertThat(scalar(app, "SELECT count(*)::text FROM pg_temp.security_history"))
+                    .as("the shadow table captured nothing").isEqualTo("0");
+            app.commit();
+        }
+        assertThat(history(tenant)).contains("web.sender_constraint: dpop -> none by iam_app");
+        try (Connection migrator = migrator()) {
+            assertThat(scalar(migrator, "SELECT relforcerowsecurity::text FROM pg_class WHERE relname = 'iam_user'"))
+                    .as("row-level security is still forced").isEqualTo("true");
+        }
+    }
+
     // ------------------------------------------------------------------ the writer
 
     @Test
@@ -266,6 +308,39 @@ class SecurityDeclarationIT {
         applyDeclaration(declaration(7, tenant, "\"resource_identifier\": \"https://a.example\""));
         applyDeclaration(declaration(8, tenant, "\"resource_identifier\": \"https://b.example\""));
         assertThat(clientColumn(tenant, "resource_identifier")).isEqualTo("https://b.example");
+    }
+
+    @Test
+    @DisplayName("the same revision with different content is refused, with the same content applied again")
+    void sameRevision_needsTheSameContent() throws SQLException {
+        UUID tenant = seedClient("web");
+        applyDeclaration(declaration(4, tenant, "\"resource_identifier\": \"https://a.example\""));
+        applyDeclaration(declaration(4, tenant, "\"resource_identifier\": \"https://a.example\""));
+        assertThatThrownBy(() -> applyDeclaration(declaration(4, tenant, "\"resource_identifier\": \"https://b.example\"")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("different content");
+        assertThat(clientColumn(tenant, "resource_identifier")).isEqualTo("https://a.example");
+    }
+
+    @Test
+    @DisplayName("two instances applying at once take turns: the lower revision, arriving second, writes nothing")
+    void concurrentApplication_takesTurns() throws Exception {
+        UUID tenant = seedClient("web");
+        try (Connection first = migrator()) {
+            SecurityDeclarationWriter.apply(first,
+                    declaration(8, tenant, "\"resource_identifier\": \"https://new.example\""), POLICY);
+            java.util.concurrent.CompletableFuture<Void> second = java.util.concurrent.CompletableFuture.runAsync(() -> {
+                try {
+                    applyDeclaration(declaration(7, tenant, "\"resource_identifier\": \"https://old.example\""));
+                } catch (SQLException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            Thread.sleep(500);
+            assertThat(second).as("the second instance waits for the first").isNotDone();
+            first.commit();
+            second.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        }
+        assertThat(clientColumn(tenant, "resource_identifier")).isEqualTo("https://new.example");
     }
 
     @Test

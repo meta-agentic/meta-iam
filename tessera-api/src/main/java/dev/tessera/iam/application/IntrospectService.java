@@ -144,6 +144,11 @@ public final class IntrospectService implements IntrospectUseCase {
             if (family.reused() || family.isExpired(now)) {
                 return inactive();
             }
+            // ADR-IAM-009 D5: a family refresh would refuse (created before the client's
+            // grants_valid_after) is inactive here too (RFC 7662 §2.2).
+            if (caller.grantsValidAfter() != null && family.createdAt().isBefore(caller.grantsValidAfter())) {
+                return inactive();
+            }
             // Only the family's current (live) token is active; a superseded token is inactive.
             if (!RefreshTokenCodec.matches(parsed.secret(), family.currentTokenHash())) {
                 return inactive();

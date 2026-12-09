@@ -33,6 +33,13 @@ class SenderBindingTest {
     private static final RealmKey REALM = new RealmKey(TenantId.generate(), new BaselineId(new UUID(0L, 0L)));
     private static final String THUMB = "ureRCzB9LMVCbnN1t6K0PapuPDcDttrim5GO3cpHLzs";
 
+    @ParameterizedTest(name = "trust header {0}, single-tenant {1}: certificates believed = {2}")
+    @org.junit.jupiter.params.provider.CsvSource({"false,false,false", "false,true,false", "true,true,false", "true,false,true"})
+    @DisplayName("the client certificate is believed only with the trust switch on and no fixed tenant")
+    void certificatesBelieved(boolean trustHeader, boolean singleTenant, boolean believed) {
+        assertThat(SenderBinding.certificatesBelieved(trustHeader, singleTenant)).isEqualTo(believed);
+    }
+
     private static final SecurityProfile STANDARD = SecurityProfile.STANDARD;
     private static final SecurityProfile FAPI2 = SecurityProfile.FAPI2;
 

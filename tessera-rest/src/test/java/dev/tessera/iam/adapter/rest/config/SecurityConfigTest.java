@@ -27,6 +27,11 @@ class SecurityConfigTest {
             public Optional<String> declarationFile() {
                 return Optional.empty();
             }
+
+            @Override
+            public long declarationMaxBytes() {
+                return 1;
+            }
         };
     }
 

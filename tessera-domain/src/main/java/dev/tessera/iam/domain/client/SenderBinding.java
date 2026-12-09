@@ -38,6 +38,18 @@ public final class SenderBinding {
     }
 
     /**
+     * The one rule for whether the client-certificate header is believed: the trust switch is on
+     * and the deployment is not single-tenant, where nothing is known to strip the header. The
+     * token endpoint, discovery and the operator's declaration all use it, so they cannot drift.
+     *
+     * @param trustHeader  {@code iam.client-certificate.trust-header}
+     * @param singleTenant whether {@code iam.tenancy.fixed-tenant} is set
+     */
+    public static boolean certificatesBelieved(boolean trustHeader, boolean singleTenant) {
+        return trustHeader && !singleTenant;
+    }
+
+    /**
      * What the token request presented.
      *
      * @param dpopProof             whether a {@code DPoP} header was presented (not yet validated)
