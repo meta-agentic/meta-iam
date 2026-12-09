@@ -8,6 +8,20 @@ scheme with one Greek-named release per named line.
 
 Accumulating toward the first release, `26.1.0 "Andromeda"`.
 
+### Deployment gate (ADR-IAM-009 cut-over)
+- **Hold this release until refresh binding ships**, or at the least until the migration that
+  deletes every refresh family. The refresh grant does not read a client's sender constraint yet:
+  it mints an unbound Bearer token for every client and records no event, so a binding holds only
+  until the first refresh, and every family issued before the cut-over keeps minting.
+- **A back-end-for-frontend on the code flow is shown sending DPoP proofs first.** Migration V20
+  makes every confidential client not on mTLS `dpop`. The release does not ship until such a
+  relying party is shown sending proofs against tessera, through its library's request-filter hook
+  or equivalent, and runs as `dpop`; it is not declared `none` to get past the cut-over
+  (ADR-IAM-009 open item 5).
+- **Drain old instances before migrating.** An old instance with
+  `iam.authflow.require-sender-constraint` off still mints Bearer tokens on every path, and
+  `quarkus.flyway.migrate-at-start` runs V20 when the first new instance starts.
+
 ### Added
 - OAuth 2.0 Authorization Code flow with mandatory PKCE (S256): `/authorize` → `/token`.
 - RFC 9068 JWT access tokens and OIDC ID tokens, signed with EdDSA (Ed25519).
@@ -86,13 +100,14 @@ Accumulating toward the first release, `26.1.0 "Andromeda"`.
   (a confidential client's proof now binds on both grants), an `mtls` client's carries
   `cnf.x5t#S256` and is refused where the certificate is not believed, and `none` is refused for a
   public client, on `fapi2`, and unless `iam.security.allow-unbound-clients` is on. Refusals and
-  unbound issuances are logged and counted by reason, grant, tenant and client, with no token
-  material. Discovery advertises `tls_client_certificate_bound_access_tokens` only while the
+  unbound issuances on those two grants are logged and counted by reason, grant, tenant and client,
+  with no token material. The refresh grant does not read the mode yet: it mints an unbound Bearer
+  token for every client and records no event (ADR-IAM-009 D2 ships separately). Discovery advertises `tls_client_certificate_bound_access_tokens` only while the
   certificate header is believed. **Breaking, and part of the cut-over:**
   `iam.authflow.require-sender-constraint` is removed; migration V20 adds
   `oauth_client.sender_constraint` (not null), set to `mtls` for clients that authenticate by mTLS
-  and `dpop` for all others, so confidential clients must send DPoP proofs. First boot registers
-  its client as `dpop` (`iam.bootstrap.client.sender-constraint`).
+  and `dpop` for all others, so confidential clients must send DPoP proofs; see the deployment gate
+  above. First boot registers its client as `dpop` (`iam.bootstrap.client.sender-constraint`).
 
 ### Security
 - Fail-closed startup: a production deployment refuses the well-known development master key.

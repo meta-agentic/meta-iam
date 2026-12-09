@@ -20,6 +20,7 @@ import dev.tessera.iam.domain.client.Client;
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ClientId;
 import dev.tessera.iam.domain.client.ConfidentialClient;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.client.PublicClient;
 import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.client.grant.ClientCredentials;
@@ -131,7 +132,9 @@ class AssertionClientRevokeIntrospectTest {
             (realm, token) -> Uni.createFrom().item(Optional.empty());
 
     private static ConfidentialClient confidential(ClientId id, ClientAuthMethod method) {
-        return new ConfidentialClient(id, REALM, Set.of(new ClientCredentials()), method, Set.of());
+        return new ConfidentialClient(id, REALM, Set.of(new ClientCredentials()), method, Set.of(), Set.of(), Set.of(),
+                List.of(), Set.of(), null, Set.of(), Set.of(), null,
+                method == ClientAuthMethod.MTLS ? SenderConstraint.MTLS : SenderConstraint.DPOP);
     }
 
     /** Seeds a live refresh family issued to {@code owner} and returns its wire token. */

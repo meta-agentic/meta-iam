@@ -24,14 +24,14 @@ class ConfidentialClientRegistrationTest {
     private static final Set<GrantType> CC = Set.of(new ClientCredentials());
 
     private static ConfidentialClient client(Set<String> scopes, Set<String> audiences, List<String> roles) {
-        return new ConfidentialClient(ClientId.generate(), new RealmKey(TenantId.generate(), BaselineId.generate()),
+        return ConfidentialClients.of(ClientId.generate(), new RealmKey(TenantId.generate(), BaselineId.generate()),
                 CC, ClientAuthMethod.CLIENT_SECRET_BASIC, Set.of(), scopes, audiences, roles);
     }
 
     @Test
     @DisplayName("the five-argument form means nothing is registered")
     void fiveArgumentFormRegistersNothing() {
-        ConfidentialClient client = new ConfidentialClient(ClientId.generate(),
+        ConfidentialClient client = ConfidentialClients.of(ClientId.generate(),
                 new RealmKey(TenantId.generate(), BaselineId.generate()), CC, ClientAuthMethod.CLIENT_SECRET_BASIC,
                 Set.of());
         assertThat(client.allowedScopes()).isEmpty();

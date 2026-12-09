@@ -146,8 +146,8 @@ public class FakeClientRepository implements ClientRepositoryPort {
                     USER_API, SenderConstraint.MTLS);
             case CONFIDENTIAL_DPOP_CLIENT_ID -> secretClient(realm, SenderConstraint.DPOP);
             case CONFIDENTIAL_UNBOUND_CLIENT_ID -> secretClient(realm, SenderConstraint.NONE);
-            case NO_CODE_CLIENT_ID -> mtls(new ConfidentialClient(
-                    NO_CODE_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS, ClientAuthMethod.CLIENT_SECRET_POST, REDIRECTS));
+            case NO_CODE_CLIENT_ID -> mtls(NO_CODE_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS, ClientAuthMethod.CLIENT_SECRET_POST, REDIRECTS,
+                    Set.of(), Set.of(), List.of());
             case REFRESH_CLIENT_ID -> new PublicClient(
                     REFRESH_IDENTITY, realm, CODE_AND_REFRESH, REDIRECTS, POST_LOGOUT_REDIRECTS, null, USER_SCOPES,
                     USER_AUDIENCES);
@@ -157,12 +157,12 @@ public class FakeClientRepository implements ClientRepositoryPort {
                     TWO_RESOURCE_IDENTITY, realm, CODE_AND_REFRESH, REDIRECTS, POST_LOGOUT_REDIRECTS, null,
                     USER_SCOPES, Set.of(API_A, API_B));
             case MACHINE_CLIENT_ID -> MACHINE_TENANT.equals(realm.tenant().value().toString())
-                    ? mtls(new ConfidentialClient(MACHINE_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,
-                            ClientAuthMethod.CLIENT_SECRET_BASIC, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES))
+                    ? mtls(MACHINE_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,
+                            ClientAuthMethod.CLIENT_SECRET_BASIC, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES)
                     : null;
             case KEYED_CLIENT_ID -> MACHINE_TENANT.equals(realm.tenant().value().toString())
-                    ? mtls(new ConfidentialClient(KEYED_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,
-                            ClientAuthMethod.PRIVATE_KEY_JWT, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES))
+                    ? mtls(KEYED_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,
+                            ClientAuthMethod.PRIVATE_KEY_JWT, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES)
                     : null;
             case BASIC_ONLY_CLIENT_ID -> byMethod(realm, ClientAuthMethod.CLIENT_SECRET_BASIC);
             case POST_ONLY_CLIENT_ID -> byMethod(realm, ClientAuthMethod.CLIENT_SECRET_POST);
@@ -189,11 +189,11 @@ public class FakeClientRepository implements ClientRepositoryPort {
                 MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES, Set.of(), null, USER_SCOPES, USER_AUDIENCES, null, mode);
     }
 
-    /** The same registration on {@code mtls}. */
-    private static ConfidentialClient mtls(ConfidentialClient c) {
-        return new ConfidentialClient(c.id(), c.realm(), c.allowedGrants(), c.authMethod(), c.redirectUris(),
-                c.allowedScopes(), c.audiences(), c.roles(), c.postLogoutRedirectUris(), c.signInTheme(), c.userScopes(),
-                c.userAudiences(), c.resourceIdentifier(), SenderConstraint.MTLS);
+    /** A {@code client_credentials} registration on {@code mtls}. */
+    private static ConfidentialClient mtls(ClientId id, RealmKey realm, Set<GrantType> grants, ClientAuthMethod method,
+            Set<String> redirects, Set<String> scopes, Set<String> audiences, List<String> roles) {
+        return new ConfidentialClient(id, realm, grants, method, redirects, scopes, audiences, roles, Set.of(), null,
+                Set.of(), Set.of(), null, SenderConstraint.MTLS);
     }
 
     private static Client themed(RealmKey realm, String theme) {
@@ -205,8 +205,8 @@ public class FakeClientRepository implements ClientRepositoryPort {
     private static Client workload(RealmKey realm, String clientId) {
         FakeWorkloads.Workload workload = FakeWorkloads.byClientId(clientId);
         return workload != null && MACHINE_TENANT.equals(realm.tenant().value().toString())
-                ? mtls(new ConfidentialClient(workload.id(), realm, ONLY_CLIENT_CREDENTIALS,
-                        ClientAuthMethod.WORKLOAD_IDENTITY, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES))
+                ? mtls(workload.id(), realm, ONLY_CLIENT_CREDENTIALS,
+                        ClientAuthMethod.WORKLOAD_IDENTITY, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES)
                 : null;
     }
 }

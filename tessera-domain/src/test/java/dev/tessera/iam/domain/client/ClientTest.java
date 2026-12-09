@@ -35,7 +35,7 @@ class ClientTest {
     @Test
     @DisplayName("exhaustive switch distinguishes confidential from public")
     void exhaustiveSwitchOverClientKind() {
-        Client confidential = new ConfidentialClient(
+        Client confidential = ConfidentialClients.of(
                 ClientId.generate(), realm(), Set.of(new ClientCredentials()), ClientAuthMethod.MTLS,
                 Set.of());
         Client publicClient = new PublicClient(
@@ -63,7 +63,7 @@ class ClientTest {
         Set<GrantType> mutable = new HashSet<>();
         mutable.add(new AuthorizationCode());
 
-        ConfidentialClient client = new ConfidentialClient(
+        ConfidentialClient client = ConfidentialClients.of(
                 ClientId.generate(), realm(), mutable, ClientAuthMethod.PRIVATE_KEY_JWT, Set.of());
 
         // Mutating the source set after construction must not affect the client.
@@ -78,16 +78,16 @@ class ClientTest {
     @Test
     @DisplayName("rejects null/empty mandatory components")
     void rejectsInvalidComponents() {
-        assertThatThrownBy(() -> new ConfidentialClient(
+        assertThatThrownBy(() -> ConfidentialClients.of(
                 null, realm(), Set.of(new ClientCredentials()), ClientAuthMethod.MTLS, Set.of()))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ConfidentialClient(
+        assertThatThrownBy(() -> ConfidentialClients.of(
                 ClientId.generate(), realm(), Set.of(), ClientAuthMethod.MTLS, Set.of()))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ConfidentialClient(
+        assertThatThrownBy(() -> ConfidentialClients.of(
                 ClientId.generate(), realm(), Set.of(new ClientCredentials()), null, Set.of()))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new ConfidentialClient(
+        assertThatThrownBy(() -> ConfidentialClients.of(
                 ClientId.generate(), realm(), Set.of(new ClientCredentials()), ClientAuthMethod.MTLS, null))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new PublicClient(
@@ -101,10 +101,10 @@ class ClientTest {
     @org.junit.jupiter.api.Test
     @org.junit.jupiter.api.DisplayName("a resource identifier is an absolute URI with no fragment, or absent")
     void resourceIdentifierIsValidatedOrAbsent() {
-        ConfidentialClient withNone = new ConfidentialClient(ClientId.generate(), realm(),
+        ConfidentialClient withNone = ConfidentialClients.of(ClientId.generate(), realm(),
                 Set.of(new AuthorizationCode()), ClientAuthMethod.CLIENT_SECRET_BASIC, Set.of());
         org.assertj.core.api.Assertions.assertThat(withNone.resourceIdentifier()).isNull();
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new ConfidentialClient(ClientId.generate(), realm(),
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> ConfidentialClients.of(ClientId.generate(), realm(),
                 Set.of(new AuthorizationCode()), ClientAuthMethod.CLIENT_SECRET_BASIC, Set.of(), Set.of(), Set.of(),
                 java.util.List.of(), Set.of(), null, Set.of(), Set.of(), "not a uri#frag"))
                 .isInstanceOf(IllegalArgumentException.class);

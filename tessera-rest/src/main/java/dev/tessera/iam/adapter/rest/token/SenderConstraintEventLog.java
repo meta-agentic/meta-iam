@@ -30,23 +30,32 @@ public class SenderConstraintEventLog implements SenderConstraintEventPort {
 
     @Override
     public void record(Event event) {
+        // The log line and the counter fail independently: a broken meter registry must not hide
+        // a refusal, and neither ever changes the answer the token endpoint gives.
+        try {
+            log(event);
+        } catch (RuntimeException failure) {
+            LOG.warnf(failure, "sender constraint event %s not logged", event.kind().reason());
+        }
         try {
             metrics.count(event);
-            Logger.Level level = switch (event.kind()) {
-                case BINDING_MISMATCH, CERTIFICATE_NOT_BELIEVED, UNBOUND_REFUSED -> Logger.Level.WARN;
-                case UNBOUND_FAMILY -> Logger.Level.INFO;
-                case UNBOUND_ISSUED -> null;
-            };
-            if (level != null) {
-                LOG.logf(level,
-                        "sender constraint: reason=%s grant=%s tenant=%s baseline=%s client_id=%s expected=%s presented_x5t=%s",
-                        event.kind().reason(), event.grant().wireName(), event.realm().tenant().value(),
-                        event.realm().baseline().value(), event.clientId(), event.expected().wireName(),
-                        event.presentedThumbprint() == null ? "none" : event.presentedThumbprint());
-            }
         } catch (RuntimeException failure) {
-            // Recording never changes the answer the token endpoint gives.
-            LOG.debugf(failure, "sender constraint event %s not recorded", event.kind().reason());
+            LOG.warnf(failure, "sender constraint event %s not counted", event.kind().reason());
+        }
+    }
+
+    private static void log(Event event) {
+        Logger.Level level = switch (event.kind()) {
+            case BINDING_MISMATCH, CERTIFICATE_NOT_BELIEVED, UNBOUND_REFUSED -> Logger.Level.WARN;
+            case UNBOUND_FAMILY -> Logger.Level.INFO;
+            case UNBOUND_ISSUED -> null;
+        };
+        if (level != null) {
+            LOG.logf(level,
+                    "sender constraint: reason=%s grant=%s tenant=%s baseline=%s client_id=%s expected=%s presented_x5t=%s",
+                    event.kind().reason(), event.grant().wireName(), event.realm().tenant().value(),
+                    event.realm().baseline().value(), event.clientId(), event.expected().wireName(),
+                    event.presentedThumbprint() == null ? "none" : event.presentedThumbprint());
         }
     }
 }
