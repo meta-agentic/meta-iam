@@ -65,13 +65,15 @@ class RefreshServiceTest {
     private final AtomicInteger signerCalls = new AtomicInteger();
 
     private ClientAuthMethod registeredMethod = ClientAuthMethod.CLIENT_SECRET_POST;
+    private Instant grantsValidAfter;
 
     private final ClientRepositoryPort clients = (realm, clientId) -> Uni.createFrom().item(
             CONF_WIRE.equals(clientId)
                     ? new ConfidentialClient(CONF_ID, realm, CODE_AND_REFRESH,
                             registeredMethod, Set.of("https://c/cb"), Set.of(), Set.of(), List.of(), Set.of(), null,
                             Set.of(), Set.of(API), null,
-                            registeredMethod == ClientAuthMethod.MTLS ? SenderConstraint.MTLS : SenderConstraint.DPOP)
+                            registeredMethod == ClientAuthMethod.MTLS ? SenderConstraint.MTLS : SenderConstraint.DPOP,
+                            grantsValidAfter)
                     : (Client) null);
 
     private final ClientSecretVerifierPort verifier =
@@ -132,6 +134,43 @@ class RefreshServiceTest {
         assertThat(service()
                 .redeem(new RefreshCommand(REALM_A, wire, CONF_WIRE, CORRECT_SECRET, ClientSecretPresentation.BASIC, null))
                 .await().indefinitely()).isInstanceOf(TokenResult.Issued.class);
+    }
+
+    private TokenResult refreshSeededFamily() {
+        return service()
+                .redeem(new RefreshCommand(REALM_A, seedFamily(), CONF_WIRE, CORRECT_SECRET,
+                        ClientSecretPresentation.POST, null))
+                .await().indefinitely();
+    }
+
+    @Test
+    @DisplayName("a family created before the client's grants_valid_after is invalid_grant, and nothing is issued")
+    void familyBeforeGrantsValidAfterIsInvalidGrant() {
+        grantsValidAfter = T0.plusSeconds(1);
+        assertThat(refreshSeededFamily()).isInstanceOfSatisfying(TokenResult.Failed.class,
+                failed -> assertThat(failed.error()).isEqualTo(AuthorizationError.INVALID_GRANT));
+        assertThat(signerCalls.get()).isZero();
+    }
+
+    @Test
+    @DisplayName("a family created exactly at the client's grants_valid_after is honoured")
+    void familyAtGrantsValidAfterIsHonoured() {
+        grantsValidAfter = T0;
+        assertThat(refreshSeededFamily()).isInstanceOf(TokenResult.Issued.class);
+    }
+
+    @Test
+    @DisplayName("a family created after the client's grants_valid_after is honoured")
+    void familyAfterGrantsValidAfterIsHonoured() {
+        grantsValidAfter = T0.minusSeconds(1);
+        assertThat(refreshSeededFamily()).isInstanceOf(TokenResult.Issued.class);
+    }
+
+    @Test
+    @DisplayName("a client with no grants_valid_after refuses no family on that ground")
+    void noGrantsValidAfterRefusesNothing() {
+        grantsValidAfter = null;
+        assertThat(refreshSeededFamily()).isInstanceOf(TokenResult.Issued.class);
     }
 
     @Test

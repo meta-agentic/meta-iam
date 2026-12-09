@@ -213,6 +213,13 @@ public final class RefreshService implements RefreshUseCase {
                     // token is refused here: a superseded one goes on to the rotation, whose replay
                     // detection must still see it and revoke the family.
                     return refreshStore.find(fid, authoritativeRealm).flatMap(existing -> {
+                        // (4a) ADR-IAM-009 D5: a family created before the client's grants_valid_after
+                        // is refused, live or superseded, with nothing rotated or burned.
+                        if (existing != null && existing.clientId().equals(client.id())
+                                && client.grantsValidAfter() != null
+                                && existing.createdAt().isBefore(client.grantsValidAfter())) {
+                            return invalidGrant("refresh token is invalid");
+                        }
                         if (existing != null && existing.clientId().equals(client.id())
                                 && RefreshTokenCodec.matches(presentedSecret, existing.currentTokenHash())
                                 && audienceFor(existing, client, command)

@@ -3,6 +3,7 @@ package dev.tessera.iam.adapter.rest.config;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
+import java.util.Optional;
 
 /**
  * Deployment-wide security settings (ADR-IAM-010 D2 and D3).
@@ -26,6 +27,14 @@ public interface SecurityConfig {
      */
     @WithDefault("false")
     boolean allowUnboundClients();
+
+    /**
+     * The operator's security declaration file (ADR-IAM-009 D5), or empty for none. It is read and
+     * applied by the tenant-registration step of the persistence module, as the administrative
+     * database role, so nothing here reads it; it is declared so the property belongs to this
+     * mapping.
+     */
+    Optional<String> declarationFile();
 
     /**
      * The parsed minimum.

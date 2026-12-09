@@ -1,0 +1,372 @@
+package dev.tessera.iam.adapter.persistence.tenancy;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import dev.tessera.iam.adapter.persistence.PostgresIamTestResource;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Policy;
+import dev.tessera.iam.domain.client.SenderConstraint;
+import dev.tessera.iam.domain.tenancy.SecurityProfile;
+import io.quarkus.test.common.QuarkusTestResource;
+import io.quarkus.test.junit.QuarkusTest;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.Set;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/**
+ * The operator's audited writer against PostgreSQL under the three-role model (ADR-IAM-009 D5): it
+ * writes as the migration role, the history is written by trigger whoever writes, the application
+ * role holds no privilege on the history, and a lower revision writes nothing.
+ */
+@QuarkusTest
+@QuarkusTestResource(PostgresIamTestResource.class)
+@DisplayName("Security declaration — audited writer, history by trigger, app role locked out")
+class SecurityDeclarationIT {
+
+    private static final UUID BASELINE = new UUID(0L, 0L);
+    private static final Policy POLICY = new Policy(SecurityProfile.STANDARD, true, true, "https://issuer.example");
+
+    @ConfigProperty(name = "quarkus.datasource.jdbc.url")
+    String jdbcUrl;
+
+    /** The applied revision is one row for the whole database, so each test starts with none. */
+    @BeforeEach
+    void forgetTheAppliedRevision() throws SQLException {
+        try (Connection migrator = migrator()) {
+            execute(migrator, "DELETE FROM security_declaration_state");
+            migrator.commit();
+        }
+    }
+
+    private Connection migrator() throws SQLException {
+        Connection connection = DriverManager.getConnection(jdbcUrl, "iam_migrator", "iam_migrator");
+        connection.setAutoCommit(false);
+        return connection;
+    }
+
+    private Connection app() throws SQLException {
+        Connection connection = DriverManager.getConnection(jdbcUrl, "iam_app", "iam_app");
+        connection.setAutoCommit(false);
+        return connection;
+    }
+
+    private static void bind(Connection connection, UUID tenant) throws SQLException {
+        try (PreparedStatement scope = connection.prepareStatement("SELECT set_config('app.tenant_id', ?, true)")) {
+            scope.setString(1, tenant.toString());
+            scope.execute();
+        }
+    }
+
+    private static void execute(Connection connection, String sql, Object... parameters) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (int i = 0; i < parameters.length; i++) {
+                statement.setObject(i + 1, parameters[i]);
+            }
+            statement.execute();
+        }
+    }
+
+    private static String scalar(Connection connection, String sql, Object... parameters) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (int i = 0; i < parameters.length; i++) {
+                statement.setObject(i + 1, parameters[i]);
+            }
+            try (ResultSet row = statement.executeQuery()) {
+                return row.next() ? row.getString(1) : null;
+            }
+        }
+    }
+
+    /** Registers a tenant and one confidential client, as the migration role, in its own transaction. */
+    private UUID seedClient(String clientKey) throws SQLException {
+        UUID tenant = UUID.randomUUID();
+        try (Connection migrator = migrator()) {
+            execute(migrator, "INSERT INTO tenant (tenant_id) VALUES (?)", tenant);
+            bind(migrator, tenant);
+            execute(migrator, "INSERT INTO oauth_client (id, tenant_id, baseline_id, client_key, client_type,"
+                    + " auth_method, allowed_grants, created_at, sender_constraint)"
+                    + " VALUES (gen_random_uuid(), ?, ?, ?, 'CONFIDENTIAL', 'CLIENT_SECRET_BASIC',"
+                    + " 'authorization_code', now(), 'dpop')", tenant, BASELINE, clientKey);
+            migrator.commit();
+        }
+        return tenant;
+    }
+
+    private static SecurityDeclaration declaration(long revision, UUID tenant, String clientJson) {
+        return SecurityDeclaration.parse("{\"revision\": " + revision + ", \"clients\": [{\"tenant\": \"" + tenant
+                + "\", \"client_id\": \"web\", " + clientJson + "}]}", Optional.empty());
+    }
+
+    private void applyDeclaration(SecurityDeclaration declaration) throws SQLException {
+        try (Connection migrator = migrator()) {
+            SecurityDeclarationWriter.apply(migrator, declaration, POLICY);
+            migrator.commit();
+        }
+    }
+
+    /** The history of one tenant's client, as {@code column: old -> new by role}, oldest first. */
+    private List<String> history(UUID tenant) throws SQLException {
+        List<String> rows = new ArrayList<>();
+        try (Connection migrator = migrator(); Statement read = migrator.createStatement();
+                ResultSet history = read.executeQuery("SELECT coalesce(client_key, '-'), column_name,"
+                        + " coalesce(old_value, '~'), coalesce(new_value, '~'), changed_by FROM security_history"
+                        + " WHERE tenant_id = '" + tenant + "' ORDER BY id")) {
+            while (history.next()) {
+                rows.add(history.getString(1) + "." + history.getString(2) + ": " + history.getString(3) + " -> "
+                        + history.getString(4) + " by " + history.getString(5));
+            }
+        }
+        return rows;
+    }
+
+    private String clientColumn(UUID tenant, String column) throws SQLException {
+        try (Connection migrator = migrator()) {
+            bind(migrator, tenant);
+            return scalar(migrator, "SELECT " + column + "::text FROM oauth_client WHERE client_key = 'web'");
+        }
+    }
+
+    // ------------------------------------------------------------------ the application role
+
+    @ParameterizedTest(name = "the application role cannot run: {0}")
+    @ValueSource(strings = {
+            "INSERT INTO security_history (tenant_id, column_name) VALUES (gen_random_uuid(), 'profile')",
+            "UPDATE security_history SET new_value = 'x'",
+            "DELETE FROM security_history",
+            "TRUNCATE security_history",
+            "SELECT * FROM security_history",
+            "INSERT INTO security_declaration_state (revision) VALUES (99)",
+            "UPDATE security_declaration_state SET revision = 0",
+            "DELETE FROM security_declaration_state"})
+    void appRole_cannotTouchTheHistory(String sql) throws SQLException {
+        try (Connection app = app()) {
+            assertThatThrownBy(() -> execute(app, sql)).isInstanceOf(SQLException.class)
+                    .hasMessageContaining("permission denied");
+        }
+    }
+
+    // ------------------------------------------------------------------ history by trigger
+
+    @Test
+    @DisplayName("a raw SQL change to sender_constraint by the migration role is recorded, with the role")
+    void rawSqlByMigrator_isRecorded() throws SQLException {
+        UUID tenant = seedClient("web");
+        try (Connection migrator = migrator()) {
+            bind(migrator, tenant);
+            execute(migrator, "UPDATE oauth_client SET sender_constraint = 'none' WHERE client_key = 'web'");
+            migrator.commit();
+        }
+        assertThat(history(tenant)).contains("web.sender_constraint: dpop -> none by iam_migrator");
+    }
+
+    @Test
+    @DisplayName("a raw SQL change by the application role is recorded under its own role")
+    void rawSqlByAppRole_isRecorded() throws SQLException {
+        UUID tenant = seedClient("web");
+        try (Connection app = app()) {
+            bind(app, tenant);
+            execute(app, "UPDATE oauth_client SET resource_identifier = 'https://api.example' WHERE client_key = 'web'");
+            app.commit();
+        }
+        assertThat(history(tenant)).contains("web.resource_identifier: ~ -> https://api.example by iam_app");
+    }
+
+    @Test
+    @DisplayName("an update that changes none of the watched columns records nothing")
+    void unwatchedUpdate_recordsNothing() throws SQLException {
+        UUID tenant = seedClient("web");
+        int before = history(tenant).size();
+        try (Connection app = app()) {
+            bind(app, tenant);
+            execute(app, "UPDATE oauth_client SET sender_constraint = sender_constraint, sign_in_theme = 'x'"
+                    + " WHERE client_key = 'web'");
+            app.commit();
+        }
+        assertThat(history(tenant)).hasSize(before);
+    }
+
+    @Test
+    @DisplayName("creating a client records its watched columns")
+    void creation_isRecorded() throws SQLException {
+        UUID tenant = seedClient("web");
+        assertThat(history(tenant)).contains("web.sender_constraint: ~ -> dpop by iam_migrator");
+    }
+
+    @Test
+    @DisplayName("a tenant's profile change is recorded, with no client")
+    void profileChange_isRecorded() throws SQLException {
+        UUID tenant = seedClient("web");
+        try (Connection migrator = migrator()) {
+            execute(migrator, "UPDATE tenant SET profile = 'fapi2' WHERE tenant_id = ?", tenant);
+            migrator.commit();
+        }
+        assertThat(history(tenant)).contains("-.profile: standard -> fapi2 by iam_migrator");
+    }
+
+    // ------------------------------------------------------------------ the writer
+
+    @Test
+    @DisplayName("the writer sets the stated columns and records each in the history")
+    void writer_setsAndRecords() throws SQLException {
+        UUID tenant = seedClient("web");
+        applyDeclaration(declaration(3, tenant, "\"sender_constraint\": \"none\", \"user_audiences\":"
+                + " [\"https://a.example\", \"https://b.example\"], \"resource_identifier\": \"https://me.example\","
+                + " \"grants_valid_after\": \"2026-12-09T08:00:00Z\""));
+        assertThat(clientColumn(tenant, "sender_constraint")).isEqualTo("none");
+        assertThat(clientColumn(tenant, "user_audiences")).isEqualTo("https://a.example https://b.example");
+        assertThat(clientColumn(tenant, "resource_identifier")).isEqualTo("https://me.example");
+        assertThat(clientColumn(tenant, "to_char(grants_valid_after AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI')"))
+                .isEqualTo("2026-12-09 08:00");
+        assertThat(history(tenant)).contains(
+                "web.sender_constraint: dpop -> none by iam_migrator",
+                "web.user_audiences:  -> https://a.example https://b.example by iam_migrator",
+                "web.resource_identifier: ~ -> https://me.example by iam_migrator");
+    }
+
+    @Test
+    @DisplayName("the writer leaves a column it does not state as stored")
+    void writer_leavesUnstatedColumns() throws SQLException {
+        UUID tenant = seedClient("web");
+        applyDeclaration(declaration(1, tenant, "\"resource_identifier\": \"https://me.example\""));
+        assertThat(clientColumn(tenant, "sender_constraint")).isEqualTo("dpop");
+        assertThat(clientColumn(tenant, "user_audiences")).isEmpty();
+        assertThat(clientColumn(tenant, "grants_valid_after")).isNull();
+    }
+
+    @Test
+    @DisplayName("a lower revision writes nothing")
+    void lowerRevision_writesNothing() throws SQLException {
+        UUID tenant = seedClient("web");
+        applyDeclaration(declaration(7, tenant, "\"resource_identifier\": \"https://new.example\""));
+        applyDeclaration(declaration(6, tenant, "\"resource_identifier\": \"https://old.example\","
+                + " \"sender_constraint\": \"none\""));
+        assertThat(clientColumn(tenant, "resource_identifier")).isEqualTo("https://new.example");
+        assertThat(clientColumn(tenant, "sender_constraint")).isEqualTo("dpop");
+    }
+
+    @Test
+    @DisplayName("a higher revision is applied after a lower one")
+    void higherRevision_isApplied() throws SQLException {
+        UUID tenant = seedClient("web");
+        applyDeclaration(declaration(7, tenant, "\"resource_identifier\": \"https://a.example\""));
+        applyDeclaration(declaration(8, tenant, "\"resource_identifier\": \"https://b.example\""));
+        assertThat(clientColumn(tenant, "resource_identifier")).isEqualTo("https://b.example");
+    }
+
+    @Test
+    @DisplayName("a refused value writes nothing, not even the columns before it")
+    void refusedValue_writesNothing() throws SQLException {
+        UUID tenant = seedClient("web");
+        SecurityDeclaration refused = SecurityDeclaration.parse("{\"revision\": 9, \"clients\": ["
+                + "{\"tenant\": \"" + tenant + "\", \"client_id\": \"web\", \"resource_identifier\": \"https://ok.example\"},"
+                + "{\"tenant\": \"" + tenant + "\", \"client_id\": \"other\", \"user_audiences\": [\"relative\"]}]}",
+                Optional.empty());
+        assertThatThrownBy(() -> applyDeclaration(refused)).isInstanceOf(IllegalStateException.class);
+        assertThat(clientColumn(tenant, "resource_identifier")).isNull();
+    }
+
+    @Test
+    @DisplayName("a declared tenant that is not registered is registered at its profile, and recorded")
+    void writer_registersATenant() throws SQLException {
+        UUID tenant = UUID.randomUUID();
+        applyDeclaration(SecurityDeclaration.parse("{\"revision\": 1, \"tenants\": [{\"tenant\": \"" + tenant
+                + "\", \"profile\": \"standard\"}]}", Optional.empty()));
+        try (Connection migrator = migrator()) {
+            assertThat(scalar(migrator, "SELECT profile FROM tenant WHERE tenant_id = ?", tenant)).isEqualTo("standard");
+        }
+        assertThat(history(tenant)).containsExactly("-.profile: ~ -> standard by iam_migrator");
+    }
+
+    @Test
+    @DisplayName("the writer's mode refusals hold against the stored client: none is refused for a public client")
+    void writer_refusesNoneForAPublicClient() throws SQLException {
+        UUID tenant = UUID.randomUUID();
+        try (Connection migrator = migrator()) {
+            execute(migrator, "INSERT INTO tenant (tenant_id) VALUES (?)", tenant);
+            bind(migrator, tenant);
+            execute(migrator, "INSERT INTO oauth_client (id, tenant_id, baseline_id, client_key, client_type,"
+                    + " allowed_grants, created_at, sender_constraint)"
+                    + " VALUES (gen_random_uuid(), ?, ?, 'web', 'PUBLIC', 'authorization_code', now(), 'dpop')",
+                    tenant, BASELINE);
+            migrator.commit();
+        }
+        assertThatThrownBy(() -> applyDeclaration(declaration(1, tenant, "\"sender_constraint\": \"none\"")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("public client");
+    }
+
+    @Test
+    @DisplayName("the stored mode is what SenderConstraint names")
+    void writtenModeParses() throws SQLException {
+        UUID tenant = seedClient("web");
+        applyDeclaration(declaration(1, tenant, "\"sender_constraint\": \"mtls\""));
+        assertThat(SenderConstraint.fromWireName(clientColumn(tenant, "sender_constraint")))
+                .isEqualTo(SenderConstraint.MTLS);
+    }
+
+    // ------------------------------------------------------------------ the Flyway callback
+
+    @Test
+    @DisplayName("the migration's own afterMigrate callback applies the declaration, and a refused one fails the run")
+    void flywayCallback_appliesTheDeclaration() throws SQLException {
+        String database = "declaration_" + UUID.randomUUID().toString().replace("-", "");
+        try (Connection admin = DriverManager.getConnection(jdbcUrl, "iam", "iam");
+                Statement ddl = admin.createStatement()) {
+            ddl.execute("CREATE DATABASE " + database);
+        }
+        String url = jdbcUrl.replace("/iam_test", "/" + database);
+        try (Connection admin = DriverManager.getConnection(url, "iam", "iam");
+                Statement grant = admin.createStatement()) {
+            grant.execute("GRANT CREATE, USAGE ON SCHEMA public TO iam_migrator");
+        }
+        Flyway.configure().dataSource(url, "iam_migrator", "iam_migrator")
+                .locations("classpath:db/migration").load().migrate();
+        UUID tenant = UUID.randomUUID();
+        try (Connection migrator = DriverManager.getConnection(url, "iam_migrator", "iam_migrator")) {
+            migrator.setAutoCommit(false);
+            execute(migrator, "INSERT INTO tenant (tenant_id) VALUES (?)", tenant);
+            bind(migrator, tenant);
+            execute(migrator, "INSERT INTO oauth_client (id, tenant_id, baseline_id, client_key, client_type,"
+                    + " auth_method, allowed_grants, created_at, sender_constraint)"
+                    + " VALUES (gen_random_uuid(), ?, ?, 'web', 'CONFIDENTIAL', 'CLIENT_SECRET_BASIC',"
+                    + " 'authorization_code', now(), 'dpop')", tenant, BASELINE);
+            migrator.commit();
+        }
+
+        migrateWith(url, declaration(2, tenant, "\"resource_identifier\": \"https://me.example\""));
+
+        try (Connection migrator = DriverManager.getConnection(url, "iam_migrator", "iam_migrator")) {
+            migrator.setAutoCommit(false);
+            bind(migrator, tenant);
+            assertThat(scalar(migrator, "SELECT resource_identifier FROM oauth_client WHERE client_key = 'web'"))
+                    .isEqualTo("https://me.example");
+            assertThat(scalar(migrator, "SELECT revision::text FROM security_declaration_state")).isEqualTo("2");
+        }
+        assertThatThrownBy(() -> migrateWith(url, declaration(3, tenant, "\"sender_constraint\": \"mtls\"")
+                )).as("mtls is refused where no certificate is believed")
+                .hasMessageContaining("mtls");
+    }
+
+    private static void migrateWith(String url, SecurityDeclaration declaration) {
+        Policy noCertificates = new Policy(SecurityProfile.STANDARD, false, false, "https://issuer.example");
+        Flyway.configure().dataSource(url, "iam_migrator", "iam_migrator")
+                .locations("classpath:db/migration")
+                .callbacks(new TenantRegistration.RegisterAfterMigrate(
+                        Set.of(), Optional.of(declaration), noCertificates))
+                .load().migrate();
+    }
+}

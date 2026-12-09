@@ -50,14 +50,14 @@ final class OAuthClientMapper {
             case CONFIDENTIAL -> new ConfidentialClient(id, realm, grants, authMethod(entity), redirectUris,
                     parseWhitespaceList(entity.allowedScopes), parseWhitespaceList(entity.audiences),
                     List.copyOf(parseWhitespaceList(entity.roles)), postLogoutRedirectUris, theme, userScopes,
-                    userAudiences, entity.resourceIdentifier, mode);
+                    userAudiences, entity.resourceIdentifier, mode, entity.grantsValidAfter);
             case PUBLIC -> {
                 if (mode != SenderConstraint.DPOP) {
                     throw new IllegalStateException(
                             "Public client " + entity.id + " has the sender constraint " + mode.wireName());
                 }
                 yield new PublicClient(id, realm, grants, redirectUris, postLogoutRedirectUris, theme, userScopes,
-                        userAudiences);
+                        userAudiences, entity.grantsValidAfter);
             }
         };
     }

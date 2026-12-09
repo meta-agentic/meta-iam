@@ -23,6 +23,15 @@ Accumulating toward the first release, `26.1.0 "Andromeda"`.
   `quarkus.flyway.migrate-at-start` runs V20 when the first new instance starts.
 
 ### Added
+- **One audited, operator-only writer for a tenant's profile and a client's mode, audiences and
+  revocation time (ADR-IAM-009 D5).** `iam.security.declaration-file` names a JSON declaration,
+  applied at every startup as the administrative database role by the tenant-registration step.
+  It writes only a tenant's profile and a client's `sender_constraint`, `user_audiences`,
+  `resource_identifier` and `grants_valid_after`; a value the write path would refuse fails
+  startup, and a revision lower than the highest applied writes nothing. Migration V21 adds
+  `oauth_client.grants_valid_after` (a refresh family created before it is refused at refresh) and
+  `security_history`, written by trigger on any change to those columns, raw SQL included, to which
+  the application role has no privilege.
 - OAuth 2.0 Authorization Code flow with mandatory PKCE (S256): `/authorize` → `/token`.
 - RFC 9068 JWT access tokens and OIDC ID tokens, signed with EdDSA (Ed25519).
 - Rotating, single-use refresh tokens with family reuse-detection (RFC 9700 §4.14) and a

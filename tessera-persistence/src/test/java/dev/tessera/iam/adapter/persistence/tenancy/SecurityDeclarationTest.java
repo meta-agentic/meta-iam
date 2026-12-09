@@ -1,0 +1,158 @@
+package dev.tessera.iam.adapter.persistence.tenancy;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import dev.tessera.iam.domain.client.SenderConstraint;
+import dev.tessera.iam.domain.tenancy.SecurityProfile;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+@DisplayName("SecurityDeclaration — the shape of the operator's declaration")
+class SecurityDeclarationTest {
+
+    private static final UUID TENANT = UUID.fromString("7e5a0000-0000-4000-a000-00000000000a");
+    private static final UUID FIXED = UUID.fromString("7e5a0000-0000-4000-a000-00000000000f");
+    private static final UUID ZERO = new UUID(0L, 0L);
+
+    private static SecurityDeclaration parse(String json) {
+        return SecurityDeclaration.parse(json, Optional.empty());
+    }
+
+    @Test
+    @DisplayName("a tenant entry carries its profile")
+    void tenantProfile() {
+        SecurityDeclaration declaration = parse(
+                "{\"revision\": 3, \"tenants\": [{\"tenant\": \"" + TENANT + "\", \"profile\": \"standard\"}]}");
+        assertThat(declaration.revision()).isEqualTo(3);
+        assertThat(declaration.tenants())
+                .containsExactly(new SecurityDeclaration.TenantEntry(TENANT, SecurityProfile.STANDARD));
+    }
+
+    @Test
+    @DisplayName("a client entry states only the columns it names, the others stay absent")
+    void clientStatesOnlyWhatItNames() {
+        SecurityDeclaration declaration = parse("{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT
+                + "\", \"client_id\": \"web\", \"sender_constraint\": \"mtls\"}]}");
+        SecurityDeclaration.ClientEntry client = declaration.clients().get(0);
+        assertThat(client.senderConstraint()).isEqualTo(SecurityDeclaration.Stated.of(SenderConstraint.MTLS));
+        assertThat(client.userAudiences().stated()).isFalse();
+        assertThat(client.resourceIdentifier().stated()).isFalse();
+        assertThat(client.grantsValidAfter().stated()).isFalse();
+    }
+
+    @Test
+    @DisplayName("an explicit null clears resource_identifier and grants_valid_after")
+    void explicitNullClears() {
+        SecurityDeclaration.ClientEntry client = parse("{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT
+                + "\", \"client_id\": \"web\", \"resource_identifier\": null, \"grants_valid_after\": null}]}")
+                .clients().get(0);
+        assertThat(client.resourceIdentifier()).isEqualTo(SecurityDeclaration.Stated.of(null));
+        assertThat(client.grantsValidAfter()).isEqualTo(SecurityDeclaration.Stated.of(null));
+    }
+
+    @Test
+    @DisplayName("a list is emptied by stating it empty, and a repeated value counts once")
+    void audiencesStatedEmpty() {
+        SecurityDeclaration.ClientEntry client = parse("{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT
+                + "\", \"client_id\": \"web\", \"user_audiences\": [\"https://a\", \"https://a\"]}]}")
+                .clients().get(0);
+        assertThat(client.userAudiences().value()).containsExactly("https://a");
+    }
+
+    @Test
+    @DisplayName("grants_valid_after is an ISO-8601 instant")
+    void grantsValidAfterParses() {
+        SecurityDeclaration.ClientEntry client = parse("{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT
+                + "\", \"client_id\": \"web\", \"grants_valid_after\": \"2026-12-09T08:00:00Z\"}]}")
+                .clients().get(0);
+        assertThat(client.grantsValidAfter().value()).isEqualTo(Instant.parse("2026-12-09T08:00:00Z"));
+    }
+
+    @Test
+    @DisplayName("tenant defaults to the fixed tenant and baseline to the zero baseline")
+    void defaults() {
+        SecurityDeclaration.ClientEntry client = SecurityDeclaration.parse(
+                "{\"revision\": 1, \"clients\": [{\"client_id\": \"web\"}]}", Optional.of(FIXED)).clients().get(0);
+        assertThat(client.tenant()).isEqualTo(FIXED);
+        assertThat(client.baseline()).isEqualTo(ZERO);
+    }
+
+    static Stream<Arguments> malformed() {
+        String client = "\"tenant\": \"" + TENANT + "\", \"client_id\": \"web\"";
+        return Stream.of(
+                Arguments.of("not json", "{"),
+                Arguments.of("not an object", "[]"),
+                Arguments.of("no revision", "{}"),
+                Arguments.of("a fractional revision", "{\"revision\": 1.5}"),
+                Arguments.of("a negative revision", "{\"revision\": -1}"),
+                Arguments.of("an unknown root field", "{\"revision\": 1, \"clientz\": []}"),
+                Arguments.of("an unknown client field",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", \"sender_constrain\": \"dpop\"}]}"),
+                Arguments.of("an unknown tenant field",
+                        "{\"revision\": 1, \"tenants\": [{\"tenant\": \"" + TENANT + "\", \"profile\": \"standard\","
+                                + " \"status\": \"active\"}]}"),
+                Arguments.of("an unknown profile",
+                        "{\"revision\": 1, \"tenants\": [{\"tenant\": \"" + TENANT + "\", \"profile\": \"strict\"}]}"),
+                Arguments.of("a tenant with no profile",
+                        "{\"revision\": 1, \"tenants\": [{\"tenant\": \"" + TENANT + "\"}]}"),
+                Arguments.of("a tenant that is not a UUID",
+                        "{\"revision\": 1, \"tenants\": [{\"tenant\": \"acme\", \"profile\": \"standard\"}]}"),
+                Arguments.of("a client with no tenant and no fixed tenant",
+                        "{\"revision\": 1, \"clients\": [{\"client_id\": \"web\"}]}"),
+                Arguments.of("a client with no client_id",
+                        "{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT + "\"}]}"),
+                Arguments.of("an unknown sender constraint",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", \"sender_constraint\": \"bearer\"}]}"),
+                Arguments.of("a cleared sender constraint",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", \"sender_constraint\": null}]}"),
+                Arguments.of("audiences that are not an array",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", \"user_audiences\": \"https://a\"}]}"),
+                Arguments.of("an audience that is not a string",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", \"user_audiences\": [1]}]}"),
+                Arguments.of("a grants_valid_after that is not an instant",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", \"grants_valid_after\": \"yesterday\"}]}"),
+                Arguments.of("a tenant declared twice",
+                        "{\"revision\": 1, \"tenants\": [{\"tenant\": \"" + TENANT + "\", \"profile\": \"standard\"},"
+                                + " {\"tenant\": \"" + TENANT + "\", \"profile\": \"standard\"}]}"),
+                Arguments.of("a client declared twice",
+                        "{\"revision\": 1, \"clients\": [{" + client + "}, {" + client + "}]}"));
+    }
+
+    @ParameterizedTest(name = "{0} fails startup")
+    @MethodSource("malformed")
+    void malformedFailsStartup(String name, String json) {
+        assertThatThrownBy(() -> parse(json)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("security declaration");
+    }
+
+    @Test
+    @DisplayName("a declaration with no entries is valid")
+    void emptyIsValid() {
+        SecurityDeclaration declaration = parse("{\"revision\": 0}");
+        assertThat(declaration.tenants()).isEmpty();
+        assertThat(declaration.clients()).isEqualTo(List.of());
+    }
+
+    @Test
+    @DisplayName("an unreadable file fails startup, naming the file")
+    void unreadableFileFails() {
+        assertThatThrownBy(() -> TenantRegistration.readDeclaration(
+                Optional.of("/nonexistent/declaration.json"), Optional.empty()))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("/nonexistent/declaration.json");
+    }
+
+    @Test
+    @DisplayName("no file named is no declaration")
+    void noFile() {
+        assertThat(TenantRegistration.readDeclaration(Optional.of("  "), Optional.empty())).isEmpty();
+    }
+}
