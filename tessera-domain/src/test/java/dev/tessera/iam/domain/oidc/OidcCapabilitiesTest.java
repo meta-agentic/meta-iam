@@ -2,6 +2,7 @@ package dev.tessera.iam.domain.oidc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -55,7 +56,14 @@ class OidcCapabilitiesTest {
         assertThat(caps.tokenEndpointAuthSigningAlgValuesSupported()).isEmpty();
         assertThat(caps.subjectTypesSupported()).containsExactly("public");
         assertThat(caps.scopesSupported()).containsExactly("openid", "profile", "email");
-        assertThat(caps.tlsClientCertificateBoundAccessTokens()).isTrue();
+        assertThat(caps.tlsClientCertificateBoundAccessTokens()).isFalse();
+    }
+
+    @Test
+    @DisplayName("certificate-bound tokens are advertised only where the certificate is believed")
+    void certificateBoundTokensFollowTheTrustSwitch() {
+        assertThat(OidcCapabilities.enforced(SecurityProfile.STANDARD, false, true)
+                .tlsClientCertificateBoundAccessTokens()).isTrue();
     }
 
     @Test

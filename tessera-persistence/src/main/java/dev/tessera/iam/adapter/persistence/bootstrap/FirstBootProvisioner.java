@@ -14,6 +14,7 @@ import dev.tessera.iam.adapter.persistence.repository.OAuthClientRepository;
 import dev.tessera.iam.adapter.persistence.repository.UserRepository;
 import dev.tessera.iam.adapter.persistence.rls.TenantScopedSession;
 import dev.tessera.iam.adapter.persistence.signingkey.KeyRotationService;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.signingkey.KeyId;
 import dev.tessera.iam.domain.signingkey.SigningKeyState;
 import dev.tessera.iam.domain.tenancy.BaselineId;
@@ -73,6 +74,10 @@ public class FirstBootProvisioner {
     @Inject
     @ConfigProperty(name = "iam.tenancy.fixed-tenant")
     Optional<String> fixedTenant;
+
+    @Inject
+    @ConfigProperty(name = "iam.security.allow-unbound-clients", defaultValue = "false")
+    boolean allowUnboundClients;
 
     @Inject
     Instance<Mutiny.SessionFactory> sessionFactory;
@@ -140,6 +145,7 @@ public class FirstBootProvisioner {
         }
         String secret = present(cfg.secret()).orElseThrow(() -> new IllegalStateException(
                 "iam.bootstrap.client.secret is required when iam.bootstrap.client.id is set"));
+        SenderConstraint mode = declaredSenderConstraint(cfg, allowUnboundClients);
         UUID tenant = realm.tenant().value();
         return clients.findByClientKey(tenant, realm.baseline().value(), id.get())
                 .chain(existing -> {
@@ -158,6 +164,7 @@ public class FirstBootProvisioner {
                                 "iam.bootstrap.client.auth-method must be a secret method: first boot stores a secret");
                     }
                     entity.authMethod = cfg.authMethod().name();
+                    entity.senderConstraint = mode.wireName();
                     entity.secretHash = hash(secret);
                     entity.allowedGrants = String.join(",", cfg.grants());
                     entity.redirectUris = cfg.redirectUris()
@@ -174,8 +181,8 @@ public class FirstBootProvisioner {
                             .filter(s -> !s.isBlank())
                             .orElse(null);
                     entity.createdAt = Instant.now();
-                    LOG.infof("bootstrap: registering confidential client %s (grants %s)",
-                            id.get(), entity.allowedGrants);
+                    LOG.infof("bootstrap: registering confidential client %s (grants %s, sender constraint %s)",
+                            id.get(), entity.allowedGrants, entity.senderConstraint);
                     return clients.persist(tenant, entity).replaceWithVoid();
                 });
     }
@@ -221,6 +228,40 @@ public class FirstBootProvisioner {
                             .chain(() -> credentials.persist(tenant, credential))
                             .replaceWithVoid();
                 });
+    }
+
+    /**
+     * The declared mode, refused at startup where a write would refuse it (ADR-IAM-009 D1 and D5),
+     * whether or not the client already exists: an unknown name, {@code mtls} (first boot runs in
+     * single-tenant mode, where no client certificate is believed), {@code none} while unbound
+     * clients are not allowed, and a mode the authentication method may not hold.
+     */
+    static SenderConstraint declaredSenderConstraint(BootstrapConfig.Client cfg, boolean allowUnboundClients) {
+        String declared = cfg.senderConstraint() == null ? "" : cfg.senderConstraint().trim();
+        SenderConstraint mode;
+        try {
+            mode = SenderConstraint.fromWireName(declared);
+        } catch (IllegalArgumentException unknown) {
+            throw new IllegalStateException(
+                    "iam.bootstrap.client.sender-constraint must be dpop, mtls or none, got: " + declared, unknown);
+        }
+        if (mode == SenderConstraint.MTLS) {
+            throw new IllegalStateException("iam.bootstrap.client.sender-constraint=mtls: first boot runs in "
+                    + "single-tenant mode, where no client certificate is believed");
+        }
+        if (mode == SenderConstraint.NONE && !allowUnboundClients) {
+            throw new IllegalStateException("iam.bootstrap.client.sender-constraint=none requires "
+                    + "iam.security.allow-unbound-clients=true");
+        }
+        if (!mode.permits(cfg.authMethod())) {
+            throw new IllegalStateException("iam.bootstrap.client.sender-constraint=" + mode.wireName()
+                    + " is not allowed for a client authenticating by " + cfg.authMethod());
+        }
+        if (mode == SenderConstraint.NONE) {
+            LOG.warnf("bootstrap: client %s is declared with the sender constraint none: its tokens are unbound",
+                    cfg.id().orElse(""));
+        }
+        return mode;
     }
 
     private static Optional<String> present(Optional<String> value) {

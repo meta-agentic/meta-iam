@@ -1,6 +1,7 @@
 package dev.tessera.iam.adapter.rest.config;
 
 import dev.tessera.iam.adapter.rest.login.LoginConfig;
+import dev.tessera.iam.adapter.rest.token.TrustedClientCertificate;
 import dev.tessera.iam.application.AuthorizationService;
 import dev.tessera.iam.application.AdmittedClientCredentialsUseCase;
 import dev.tessera.iam.application.AdmittedRefreshUseCase;
@@ -14,6 +15,7 @@ import dev.tessera.iam.application.LoginService;
 import dev.tessera.iam.application.RefreshService;
 import dev.tessera.iam.application.RegisteredClientClaimSource;
 import dev.tessera.iam.application.RevokeService;
+import dev.tessera.iam.application.SenderConstraintResolver;
 import dev.tessera.iam.application.SessionService;
 import dev.tessera.iam.application.SignInService;
 import dev.tessera.iam.application.TenantAdmission;
@@ -43,10 +45,12 @@ import dev.tessera.iam.application.port.out.PasswordCredentialVerifierPort;
 import dev.tessera.iam.application.port.out.PendingAuthorizationStorePort;
 import dev.tessera.iam.application.port.out.RefreshTokenStorePort;
 import dev.tessera.iam.application.port.out.RefreshTokenTenantResolverPort;
+import dev.tessera.iam.application.port.out.SenderConstraintEventPort;
 import dev.tessera.iam.application.port.out.SessionStorePort;
 import dev.tessera.iam.application.port.out.TenantRegistryPort;
 import dev.tessera.iam.application.port.out.TokenSignerPort;
 import dev.tessera.iam.application.port.out.UserProfilePort;
+import dev.tessera.iam.domain.client.SenderBinding;
 import io.quarkus.runtime.Startup;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Produces;
@@ -119,6 +123,22 @@ public class UseCaseProducer {
         return new ClientProfileCheck(registry);
     }
 
+    /**
+     * The one binding step both grants that mint for a request share (ADR-IAM-009 D1), so the
+     * authorization-code and {@code client_credentials} grants cannot bind differently.
+     */
+    @Produces
+    @ApplicationScoped
+    SenderConstraintResolver senderConstraintResolver(
+            DpopProofValidatorPort dpop,
+            SenderConstraintEventPort events,
+            TrustedClientCertificate clientCertificates,
+            SecurityConfig security,
+            OidcDiscoveryConfig oidc) {
+        return new SenderConstraintResolver(dpop, events, tokenEndpoint(oidc.issuer()),
+                new SenderBinding.Deployment(clientCertificates.believed(), security.allowUnboundClients()));
+    }
+
     @Produces
     @ApplicationScoped
     TokenUseCase tokenUseCase(
@@ -129,7 +149,7 @@ public class UseCaseProducer {
             AuthorizationCodeStorePort codeStore,
             ClientSecretVerifierPort secretVerifier,
             TokenSignerPort signer,
-            DpopProofValidatorPort dpop,
+            SenderConstraintResolver senders,
             OpaqueIdentifierPort identifiers,
             RefreshTokenStorePort refreshStore,
             Clock clock,
@@ -141,17 +161,16 @@ public class UseCaseProducer {
                 codeStore,
                 secretVerifier,
                 signer,
-                dpop,
+                senders,
                 identifiers,
                 refreshStore,
                 clock,
                 oidc.issuer(),
-                tokenEndpoint(oidc.issuer()),
                 authFlow.accessTokenTtl(),
                 authFlow.idTokenTtl(),
                 refresh.refreshTokenTtl(),
                 refresh.enabled(),
-                authFlow.requireSenderConstraint(), userProfiles, profiles));
+                userProfiles, profiles));
     }
 
     /**
@@ -233,7 +252,7 @@ public class UseCaseProducer {
             OpaqueIdentifierPort identifiers,
             Clock clock,
             OidcDiscoveryConfig oidc,
-            AuthFlowConfig authFlow,
+            SenderConstraintResolver senders,
             ClientCredentialsConfig clientCredentials) {
         return new AdmittedClientCredentialsUseCase(admission, new ClientCredentialsService(
                 clients,
@@ -246,7 +265,7 @@ public class UseCaseProducer {
                 clock,
                 oidc.issuer(),
                 clientCredentials.accessTokenTtl(),
-                authFlow.requireSenderConstraint(), profiles));
+                senders, profiles));
     }
 
     @Produces

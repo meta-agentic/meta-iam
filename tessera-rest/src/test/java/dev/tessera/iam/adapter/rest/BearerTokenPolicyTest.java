@@ -26,39 +26,40 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * The {@code iam.authflow.require-sender-constraint=false} policy: a secret-authenticated
- * confidential client that presents no client certificate is issued a plain Bearer token
- * (no {@code cnf}), while a presented certificate still binds the token exactly as under the
- * default policy. The default ({@code true}) is exercised by
- * {@link AuthorizationCodeFlowTest#confidentialClientMissingCertIsRejected}.
+ * {@code iam.security.allow-unbound-clients=true}: a confidential client registered {@code none} is
+ * issued a plain Bearer token (no {@code cnf}), and what it presents binds nothing, because the
+ * client's mode decides and a request never selects one (ADR-IAM-009 D1, rule table row 5). Every
+ * other client keeps its mode under this setting. With the setting off, the same client is refused:
+ * {@link ConfidentialSenderConstraintFlowTest#codeGrant_unboundClient_isRefused}.
  *
  * <p>Also proves the realm-asserting ID token: every ID token carries {@code realm_tenant} and
  * {@code realm_baseline}, which is what a relying party that scopes its own data by tenant reads.
  */
 @QuarkusTest
-@TestProfile(BearerTokenPolicyTest.BearerAllowed.class)
-@DisplayName("Sender-constraint policy — opt-out issues Bearer tokens to secret-authenticated clients")
+@TestProfile(BearerTokenPolicyTest.UnboundClientsAllowed.class)
+@DisplayName("Unbound clients allowed — a client registered none gets Bearer tokens, and no other client does")
 class BearerTokenPolicyTest {
 
-    public static class BearerAllowed implements QuarkusTestProfile {
+    public static class UnboundClientsAllowed implements QuarkusTestProfile {
         @Override
         public Map<String, String> getConfigOverrides() {
-            return Map.of("iam.authflow.require-sender-constraint", "false");
+            return Map.of("iam.security.allow-unbound-clients", "true");
         }
     }
 
     private static final String TENANT = UUID.randomUUID().toString();
+    private static final String UNBOUND = FakeClientRepository.CONFIDENTIAL_UNBOUND_CLIENT_ID;
     private static final String REDIRECT_URI = FakeClientRepository.REDIRECT_URI;
     private static final Base64.Encoder B64URL = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder B64URL_DEC = Base64.getUrlDecoder();
 
     @Test
-    @DisplayName("no certificate: secret-authenticated confidential client gets an unbound Bearer token")
-    void noCertificateYieldsBearer() {
+    @DisplayName("a client registered none gets an unbound Bearer token")
+    void unboundClientGetsBearer() {
         String verifier = newVerifier();
-        String code = authorizeAndExtractCode(verifier, "openid profile");
+        String code = authorizeAndExtractCode(UNBOUND, verifier, "openid profile");
 
-        Response token = tokenRequest(code, verifier, null);
+        Response token = tokenRequest(UNBOUND, code, verifier, null);
 
         token.then().statusCode(200)
                 .body("token_type", org.hamcrest.Matchers.equalTo("Bearer"))
@@ -75,32 +76,51 @@ class BearerTokenPolicyTest {
     }
 
     @Test
-    @DisplayName("a presented certificate still binds the token under the opt-out policy")
-    void certificateStillBinds() {
+    @DisplayName("a client registered none: a presented certificate binds nothing")
+    void unboundClientCertificateBindsNothing() {
         String verifier = newVerifier();
-        String code = authorizeAndExtractCode(verifier, "openid");
+        String code = authorizeAndExtractCode(UNBOUND, verifier, "openid");
 
-        Response token = tokenRequest(code, verifier, TestClientCertificate.PEM);
+        Response token = tokenRequest(UNBOUND, code, verifier, TestClientCertificate.PEM);
 
         token.then().statusCode(200).body("token_type", org.hamcrest.Matchers.equalTo("Bearer"));
-        Map<String, Object> atClaims = jsonPart(token.jsonPath().getString("access_token"), 1);
-        @SuppressWarnings("unchecked")
-        Map<String, Object> cnf = (Map<String, Object>) atClaims.get("cnf");
-        assertThat(cnf).isNotNull();
-        assertThat(cnf.get("x5t#S256")).isEqualTo(TestClientCertificate.X5T_S256);
+        assertThat(jsonPart(token.jsonPath().getString("access_token"), 1)).doesNotContainKey("cnf");
+    }
 
-        Map<String, Object> idClaims = jsonPart(token.jsonPath().getString("id_token"), 1);
-        assertThat(idClaims.get("realm_tenant")).isEqualTo(TENANT);
+    @Test
+    @DisplayName("a client registered dpop still needs its proof while unbound clients are allowed")
+    void dpopClientStillNeedsItsProof() {
+        String verifier = newVerifier();
+        String code = authorizeAndExtractCode(FakeClientRepository.CONFIDENTIAL_DPOP_CLIENT_ID, verifier, "openid");
+
+        tokenRequest(FakeClientRepository.CONFIDENTIAL_DPOP_CLIENT_ID, code, verifier, null)
+                .then().statusCode(400)
+                .body("error", org.hamcrest.Matchers.equalTo("invalid_dpop_proof"));
+    }
+
+    @Test
+    @DisplayName("client_credentials: a client registered none gets an unbound Bearer token")
+    void unboundClientCredentialsGetsBearer() {
+        Response token = given()
+                .header("X-Tenant-Id", TENANT)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("grant_type", "client_credentials")
+                .formParam("client_id", UNBOUND)
+                .formParam("client_secret", FakeClientSecretVerifier.CORRECT_SECRET)
+                .when().post("/token");
+
+        token.then().statusCode(200).body("token_type", org.hamcrest.Matchers.equalTo("Bearer"));
+        assertThat(jsonPart(token.jsonPath().getString("access_token"), 1)).doesNotContainKey("cnf");
     }
 
     // ----------------------------------------------------------------- helpers
 
-    private String authorizeAndExtractCode(String verifier, String scope) {
+    private String authorizeAndExtractCode(String clientId, String verifier, String scope) {
         Response authorize = given().config(noFollow())
                 .header("X-Tenant-Id", TENANT)
                 .header("X-Subject-Id", "user-sub-1")
                 .queryParam("response_type", "code")
-                .queryParam("client_id", FakeClientRepository.CONFIDENTIAL_CLIENT_ID)
+                .queryParam("client_id", clientId)
                 .queryParam("redirect_uri", REDIRECT_URI)
                 .queryParam("scope", scope)
                 .queryParam("state", "state-b")
@@ -114,14 +134,14 @@ class BearerTokenPolicyTest {
         return code;
     }
 
-    private Response tokenRequest(String code, String verifier, String certificate) {
+    private Response tokenRequest(String clientId, String code, String verifier, String certificate) {
         var req = given().config(noFollow())
                 .header("X-Tenant-Id", TENANT)
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("grant_type", "authorization_code")
                 .formParam("code", code)
                 .formParam("redirect_uri", REDIRECT_URI)
-                .formParam("client_id", FakeClientRepository.CONFIDENTIAL_CLIENT_ID)
+                .formParam("client_id", clientId)
                 .formParam("code_verifier", verifier)
                 .formParam("client_secret", FakeClientSecretVerifier.CORRECT_SECRET);
         if (certificate != null) {

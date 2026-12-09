@@ -109,9 +109,10 @@ public final class SeedPerfRealm {
                 .append(");\n\n");
 
         // A PUBLIC client: PKCE-only, no secret, so the load driver never pays an Argon2id
-        // verification per login — the credential path is a different experiment.
+        // verification per login — the credential path is a different experiment. A public client
+        // is always dpop.
         sql.append("INSERT INTO oauth_client (\n")
-                .append("    id, tenant_id, baseline_id, client_key, client_type, auth_method,\n")
+                .append("    id, tenant_id, baseline_id, client_key, client_type, auth_method, sender_constraint,\n")
                 .append("    allowed_grants, created_at, redirect_uris\n")
                 .append(") VALUES (\n")
                 .append("    ").append(quote(clientRowId.toString())).append(",\n")
@@ -120,6 +121,7 @@ public final class SeedPerfRealm {
                 .append("    ").append(quote(clientKey)).append(",\n")
                 .append("    'PUBLIC',\n")
                 .append("    NULL,\n")
+                .append("    'dpop',\n")
                 .append("    'authorization_code,refresh_token',\n")
                 .append("    now(),\n")
                 .append("    ").append(quote(redirectUri)).append("\n")

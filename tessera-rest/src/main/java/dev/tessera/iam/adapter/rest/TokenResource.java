@@ -130,9 +130,10 @@ public class TokenResource {
                 return error(Response.Status.BAD_REQUEST, AuthorizationError.INVALID_REQUEST,
                         "code, redirect_uri, client_id and code_verifier are required");
             }
-            // Sender-constraining material: the DPoP proof (public client) is passed opaque to
-            // the use case's validator; the mTLS certificate thumbprint (confidential client) is
-            // computed here at the edge from the gateway-asserted certificate.
+            // Sender-constraining material, both passed on: which one binds is decided by the
+            // client's registered mode, never by the request (ADR-IAM-009 D1). The DPoP proof is
+            // opaque to this adapter; the certificate thumbprint is computed here from the
+            // edge-asserted certificate, and only where that header is believed.
             String certThumbprint = clientCertificates.thumbprint(clientCertificate);
             TokenRequestCommand command = new TokenRequestCommand(
                     realm, code, redirectUri, resolvedClientId, resolvedSecret, codeVerifier,
@@ -163,7 +164,8 @@ public class TokenResource {
             }
             ClientCredentialsCommand command = new ClientCredentialsCommand(
                     realm, credential.clientId(), credential.clientSecret(), credential.secretPresentation(),
-                    credential.clientAssertion(), scope, resources, clientCertificates.thumbprint(clientCertificate));
+                    credential.clientAssertion(), scope, resources, clientCertificates.thumbprint(clientCertificate),
+                    dpopProof);
             return clientCredentials.issue(command).map(result -> render(result, credential.challenge()));
         }
 
@@ -214,8 +216,8 @@ public class TokenResource {
                 .header("Cache-Control", "no-store")
                 .header("Pragma", "no-cache")
                 .header("WWW-Authenticate", challenge);
-        // RFC 9449 §5: signal DPoP (and the accepted algorithms) when a public client's proof
-        // was missing or invalid, so the client knows to retry with a proof.
+        // RFC 9449 §5: signal DPoP (and the accepted algorithms) when a dpop client's proof was
+        // missing or invalid, so the client knows to retry with a proof.
         if (error == AuthorizationError.INVALID_DPOP_PROOF) {
             builder.header("WWW-Authenticate", "DPoP algs=\"ES256\"");
         }

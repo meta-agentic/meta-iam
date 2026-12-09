@@ -8,6 +8,7 @@ import dev.tessera.iam.adapter.rest.dto.DiscoveryDto;
 import dev.tessera.iam.adapter.rest.tenancy.TenantContext;
 import dev.tessera.iam.adapter.rest.tenancy.TenantScoped;
 import dev.tessera.iam.domain.oidc.DiscoveryDocument;
+import dev.tessera.iam.adapter.rest.token.TrustedClientCertificate;
 import dev.tessera.iam.domain.oidc.OidcCapabilities;
 import dev.tessera.iam.domain.tenancy.RealmKey;
 import jakarta.inject.Inject;
@@ -62,6 +63,9 @@ public class DiscoveryResource {
     @Inject
     TenantContext tenantContext;
 
+    @Inject
+    TrustedClientCertificate clientCertificates;
+
     @GET
     @Operation(
             operationId = "getOpenIdConfiguration",
@@ -79,7 +83,8 @@ public class DiscoveryResource {
         // One document for the deployment. Every tenant it serves is on standard: fapi2 is refused
         // until it is built, so the standard capability set is exactly what is enforced.
         DiscoveryDocument doc = DiscoveryDocument.forIssuer(
-                issuer, OidcCapabilities.enforced(SecurityProfile.STANDARD, clientCredentials.enabled()));
+                issuer, OidcCapabilities.enforced(
+                        SecurityProfile.STANDARD, clientCredentials.enabled(), clientCertificates.believed()));
         DiscoveryDto dto = DiscoveryDto.from(doc);
         return Uni.createFrom().item(
                 RestResponse.ResponseBuilder.ok(dto)

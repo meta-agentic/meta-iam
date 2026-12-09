@@ -118,4 +118,10 @@ public record PublicClient(
         userScopes = Collections.unmodifiableSet(new LinkedHashSet<>(userScopes));
         userAudiences = Collections.unmodifiableSet(new LinkedHashSet<>(userAudiences));
     }
+
+    /** Always {@link SenderConstraint#DPOP}: a public client has no other way to bind (ADR-IAM-009). */
+    @Override
+    public SenderConstraint senderConstraint() {
+        return SenderConstraint.DPOP;
+    }
 }

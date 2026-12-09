@@ -7,7 +7,7 @@ import dev.tessera.iam.application.port.out.UserProfilePort;
 import dev.tessera.iam.application.port.out.AuthorizationCodeStorePort;
 import dev.tessera.iam.application.port.out.ClientRepositoryPort;
 import dev.tessera.iam.application.port.out.ClientSecretVerifierPort;
-import dev.tessera.iam.application.port.out.DpopProofValidatorPort;
+import dev.tessera.iam.application.port.out.SenderConstraintEventPort;
 import dev.tessera.iam.application.port.out.OpaqueIdentifierPort;
 import dev.tessera.iam.application.port.out.RefreshTokenStorePort;
 import dev.tessera.iam.application.port.out.TokenSignerPort;
@@ -17,7 +17,6 @@ import dev.tessera.iam.domain.authcode.AuthorizationGrant;
 import dev.tessera.iam.domain.authcode.IssuedTokenClaims;
 import dev.tessera.iam.domain.authcode.PkceVerifier;
 import dev.tessera.iam.domain.client.Client;
-import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ConfidentialClient;
 import dev.tessera.iam.domain.client.PublicClient;
 import dev.tessera.iam.domain.client.ResourceIndicators;
@@ -26,8 +25,8 @@ import dev.tessera.iam.domain.client.grant.RefreshToken;
 import dev.tessera.iam.domain.refresh.FamilyId;
 import dev.tessera.iam.domain.refresh.RefreshTokenFamily;
 import dev.tessera.iam.domain.tenancy.RealmKey;
+import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import dev.tessera.iam.domain.token.ClaimSet;
-import dev.tessera.iam.domain.token.Confirmation;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -49,18 +48,13 @@ import java.util.UUID;
  *   <li>the requesting {@code client_id} equals the code's client;</li>
  *   <li>the client authenticates (Argon2id, off-loop, for a confidential client);</li>
  *   <li>the {@code redirect_uri} <strong>exactly</strong> matches the code's;</li>
- *   <li>the PKCE {@code code_verifier} satisfies the stored S256 challenge.</li>
+ *   <li>the PKCE {@code code_verifier} satisfies the stored S256 challenge;</li>
+ *   <li>the client meets its tenant's profile, and the token is bound as its registered mode
+ *       requires ({@link SenderConstraintResolver}, ADR-IAM-009 D1).</li>
  * </ol>
  * Only then are the tokens assembled (pure) and signed (off-loop, via the signer port).
  */
 public final class TokenService implements TokenUseCase {
-
-    /** OAuth {@code token_type} for a DPoP-bound token (RFC 9449 §5). */
-    private static final String TOKEN_TYPE_DPOP = "DPoP";
-    /** OAuth {@code token_type} for a Bearer token (an mTLS-bound token is a cert-bound Bearer). */
-    private static final String TOKEN_TYPE_BEARER = "Bearer";
-    /** RFC 9449 §4.2: the token endpoint binds proofs to the POST method. */
-    private static final String DPOP_HTM = "POST";
 
     private final ClientProfileCheck profiles;
     private final UserProfilePort userProfiles;
@@ -68,64 +62,34 @@ public final class TokenService implements TokenUseCase {
     private final AuthorizationCodeStorePort codeStore;
     private final ClientSecretVerifierPort secretVerifier;
     private final TokenSignerPort signer;
-    private final DpopProofValidatorPort dpop;
+    private final SenderConstraintResolver senders;
     private final OpaqueIdentifierPort identifiers;
     private final RefreshTokenStorePort refreshStore;
     private final Clock clock;
     private final String issuer;
-    private final String tokenEndpoint;
     private final Duration accessTokenTtl;
     private final Duration idTokenTtl;
     private final Duration refreshTokenTtl;
     private final boolean refreshEnabled;
-    private final boolean requireSenderConstraint;
-
-    public TokenService(
-            ClientRepositoryPort clients,
-            AuthorizationCodeStorePort codeStore,
-            ClientSecretVerifierPort secretVerifier,
-            TokenSignerPort signer,
-            DpopProofValidatorPort dpop,
-            OpaqueIdentifierPort identifiers,
-            RefreshTokenStorePort refreshStore,
-            Clock clock,
-            String issuer,
-            String tokenEndpoint,
-            Duration accessTokenTtl,
-            Duration idTokenTtl,
-            Duration refreshTokenTtl,
-            boolean refreshEnabled,
-            UserProfilePort userProfiles,
-            ClientProfileCheck profiles) {
-        this(clients, codeStore, secretVerifier, signer, dpop, identifiers, refreshStore, clock,
-                issuer, tokenEndpoint, accessTokenTtl, idTokenTtl, refreshTokenTtl, refreshEnabled,
-                true, userProfiles, profiles);
-    }
 
     /**
-     * @param requireSenderConstraint whether a confidential client that presents no client
-     *                                certificate is refused ({@code true}, the RFC 9700 default)
-     *                                or issued a plain Bearer token ({@code false}, for a
-     *                                deployment whose confidential clients sit behind a
-     *                                TLS-terminating edge that forwards no certificate);
-     *                                see {@link #resolveBinding}
+     * @param senders binds every token the client's mode requires (ADR-IAM-009 D1); shared with the
+     *                {@code client_credentials} grant
      */
     public TokenService(
             ClientRepositoryPort clients,
             AuthorizationCodeStorePort codeStore,
             ClientSecretVerifierPort secretVerifier,
             TokenSignerPort signer,
-            DpopProofValidatorPort dpop,
+            SenderConstraintResolver senders,
             OpaqueIdentifierPort identifiers,
             RefreshTokenStorePort refreshStore,
             Clock clock,
             String issuer,
-            String tokenEndpoint,
             Duration accessTokenTtl,
             Duration idTokenTtl,
             Duration refreshTokenTtl,
             boolean refreshEnabled,
-            boolean requireSenderConstraint,
             UserProfilePort userProfiles,
             ClientProfileCheck profiles) {
         if (profiles == null) {
@@ -137,17 +101,15 @@ public final class TokenService implements TokenUseCase {
         this.codeStore = requireNonNull(codeStore, "codeStore");
         this.secretVerifier = requireNonNull(secretVerifier, "secretVerifier");
         this.signer = requireNonNull(signer, "signer");
-        this.dpop = requireNonNull(dpop, "dpop");
+        this.senders = requireNonNull(senders, "senders");
         this.identifiers = requireNonNull(identifiers, "identifiers");
         this.refreshStore = requireNonNull(refreshStore, "refreshStore");
         this.clock = requireNonNull(clock, "clock");
         this.issuer = requireText(issuer, "issuer");
-        this.tokenEndpoint = requireText(tokenEndpoint, "tokenEndpoint");
         this.accessTokenTtl = requirePositive(accessTokenTtl, "accessTokenTtl");
         this.idTokenTtl = requirePositive(idTokenTtl, "idTokenTtl");
         this.refreshTokenTtl = requirePositive(refreshTokenTtl, "refreshTokenTtl");
         this.refreshEnabled = refreshEnabled;
-        this.requireSenderConstraint = requireSenderConstraint;
     }
 
     @Override
@@ -184,9 +146,10 @@ public final class TokenService implements TokenUseCase {
                         return invalidGrant("authorization code was issued to a different client");
                     }
                     return authenticateClient(command, client)
-                            .flatMap(ok -> profiles.andConforms(ok, command.realm(), client, ClientUse.ACTS_FOR_PERSON))
-                            .flatMap(authenticated -> authenticated
-                                    ? issueTokens(command, grant, client)
+                            .flatMap(ok -> profiles.conformingProfile(
+                                    ok, command.realm(), client, ClientUse.ACTS_FOR_PERSON))
+                            .flatMap(profile -> profile != null
+                                    ? issueTokens(command, grant, client, profile)
                                     : invalidClient("client authentication failed"));
                 });
     }
@@ -214,21 +177,25 @@ public final class TokenService implements TokenUseCase {
     }
 
     private Uni<TokenResult> issueTokens(
-            TokenRequestCommand command, AuthorizationGrant grant, Client client) {
+            TokenRequestCommand command, AuthorizationGrant grant, Client client, SecurityProfile profile) {
         Instant now = clock.instant();
-        // Resolve the sender-constraining binding by client kind BEFORE minting anything: a
-        // public client must present a valid DPoP proof (cnf.jkt), a confidential client must
-        // present its mTLS certificate (cnf.x5t#S256). A missing/invalid proof fails here, so
-        // no token is ever assembled unbound.
-        return resolveBinding(command, client, now).flatMap(binding -> switch (binding) {
-            case Binding.Rejected rejected -> Uni.createFrom().item(rejected.result());
-            case Binding.Bound bound -> assembleTokens(command, grant, client, bound, now);
+        // Bind BEFORE minting anything, by the client's registered mode (ADR-IAM-009 D1): a missing
+        // or invalid proof, a missing certificate, or a mode this deployment refuses fails here, so
+        // no token is ever assembled with a weaker binding than the mode requires.
+        SenderConstraintResolver.Request binding = new SenderConstraintResolver.Request(
+                command.realm(), command.clientId(), SenderConstraintEventPort.Grant.AUTHORIZATION_CODE, profile,
+                client, command.dpopProof(), command.certThumbprint(), now);
+        return senders.resolve(binding).flatMap(resolution -> switch (resolution) {
+            case SenderConstraintResolver.Resolution.Refused refused -> Uni.createFrom().item(
+                    (TokenResult) new TokenResult.Failed(refused.error(), refused.description()));
+            case SenderConstraintResolver.Resolution.Bound bound ->
+                    assembleTokens(command, grant, client, bound, binding, now);
         });
     }
 
     private Uni<TokenResult> assembleTokens(
             TokenRequestCommand command, AuthorizationGrant grant, Client client,
-            Binding.Bound bound, Instant now) {
+            SenderConstraintResolver.Resolution.Bound bound, SenderConstraintResolver.Request binding, Instant now) {
         // Rule A1 (ADR-IAM-009 D3): one audience from the grant's set and the client's current
         // list, never the issuer; a choice the rule cannot make is invalid_target, and no token
         // is minted.
@@ -243,9 +210,9 @@ public final class TokenService implements TokenUseCase {
         Set<String> scopes = grant.scopes();
         String jti = identifiers.newTokenId();
         Instant accessExpiry = now.plus(accessTokenTtl);
-        ClaimSet accessClaims = bound.cnf() == null
-                // Unbound Bearer: only reachable when the deployment opted out of mandatory
-                // sender-constraining for a secret-authenticated confidential client.
+        ClaimSet accessClaims = bound.unbound()
+                // Unbound Bearer: only a confidential client declared none, where the deployment
+                // allows it, under standard (ADR-IAM-009 rule table, row 5).
                 ? IssuedTokenClaims.accessToken(
                         issuer, grant.subjectId(), command.clientId(), audience, scopes,
                         jti, now, accessExpiry)
@@ -268,93 +235,16 @@ public final class TokenService implements TokenUseCase {
 
         String scope = String.join(" ", scopes);
         return Uni.combine().all().unis(accessUni, idUni, refreshUni).asTuple()
-                .map(tuple -> new TokenResult.Issued(
-                        tuple.getItem1(),
-                        bound.tokenType(),
-                        tuple.getItem2(),
-                        accessTokenTtl.toSeconds(),
-                        scope,
-                        tuple.getItem3()));
-    }
-
-    /**
-     * Resolves the sender-constraining confirmation for the issued token, exhaustively over
-     * client kind (no {@code default}):
-     * <ul>
-     *   <li>a {@link PublicClient} must present a DPoP proof (RFC 9449) — validated off-loop
-     *       via {@link DpopProofValidatorPort}; the token is {@code cnf.jkt}-bound and its
-     *       {@code token_type} is {@code DPoP};</li>
-     *   <li>a {@link ConfidentialClient} presents its mTLS client certificate (RFC 8705),
-     *       whose {@code x5t#S256} thumbprint the edge computed — the token is
-     *       {@code cnf["x5t#S256"]}-bound and its {@code token_type} stays {@code Bearer}.
-     *       The binding is independent of the client's authentication method, so a
-     *       {@code client_secret} confidential client that presents a certificate is still
-     *       certificate-bound. Without a certificate the client is refused — unless the
-     *       deployment set {@code requireSenderConstraint} to {@code false} <em>and</em> the
-     *       client does not authenticate by mTLS, in which case it receives an unbound
-     *       Bearer token (RFC 6750): the shape of a back-end-for-frontend behind a
-     *       TLS-terminating edge that forwards no client certificate.</li>
-     * </ul>
-     * A missing or invalid proof yields {@link Binding.Rejected}.
-     */
-    private Uni<Binding> resolveBinding(TokenRequestCommand command, Client client, Instant now) {
-        return switch (client) {
-            case PublicClient ignored -> {
-                if (command.dpopProof() == null || command.dpopProof().isBlank()) {
-                    yield Uni.createFrom().item(Binding.rejected(
-                            AuthorizationError.INVALID_DPOP_PROOF,
-                            "a DPoP proof is required for a public client"));
-                }
-                DpopProofValidatorPort.Request request = new DpopProofValidatorPort.Request(
-                        command.dpopProof(), DPOP_HTM, tokenEndpoint, now);
-                yield dpop.validate(request).map(result -> switch (result) {
-                    case DpopProofValidatorPort.Result.Valid valid ->
-                            Binding.bound(new Confirmation.DpopJkt(valid.jkt()), TOKEN_TYPE_DPOP);
-                    case DpopProofValidatorPort.Result.Invalid ignoredReason ->
-                            Binding.rejected(
-                                    AuthorizationError.INVALID_DPOP_PROOF,
-                                    "the DPoP proof is invalid");
+                .map(tuple -> {
+                    senders.issued(binding, bound, tuple.getItem3() != null);
+                    return new TokenResult.Issued(
+                            tuple.getItem1(),
+                            bound.tokenType(),
+                            tuple.getItem2(),
+                            accessTokenTtl.toSeconds(),
+                            scope,
+                            tuple.getItem3());
                 });
-            }
-            case ConfidentialClient confidential -> {
-                if (command.certThumbprint() == null || command.certThumbprint().isBlank()) {
-                    boolean mtlsAuthenticated = confidential.authMethod() == ClientAuthMethod.MTLS;
-                    if (requireSenderConstraint || mtlsAuthenticated) {
-                        yield Uni.createFrom().item(Binding.rejected(
-                                AuthorizationError.INVALID_REQUEST,
-                                "a client certificate is required for a confidential client"));
-                    }
-                    yield Uni.createFrom().item(Binding.unbound(TOKEN_TYPE_BEARER));
-                }
-                yield Uni.createFrom().item(Binding.bound(
-                        new Confirmation.MtlsX5tS256(command.certThumbprint()), TOKEN_TYPE_BEARER));
-            }
-        };
-    }
-
-    /**
-     * The resolved sender-constraining outcome: a bound confirmation, an unbound Bearer
-     * ({@link Bound#cnf()} is {@code null}), or a rejection.
-     */
-    private sealed interface Binding permits Binding.Bound, Binding.Rejected {
-
-        record Bound(Confirmation cnf, String tokenType) implements Binding {
-        }
-
-        record Rejected(TokenResult result) implements Binding {
-        }
-
-        static Binding bound(Confirmation cnf, String tokenType) {
-            return new Bound(requireNonNull(cnf, "cnf"), tokenType);
-        }
-
-        static Binding unbound(String tokenType) {
-            return new Bound(null, tokenType);
-        }
-
-        static Binding rejected(AuthorizationError error, String description) {
-            return new Rejected(new TokenResult.Failed(error, description));
-        }
     }
 
     /**

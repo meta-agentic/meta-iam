@@ -13,6 +13,7 @@ import dev.tessera.iam.application.port.out.ClientRepositoryPort;
 import dev.tessera.iam.domain.client.Client;
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ConfidentialClient;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.client.grant.RefreshToken;
 import dev.tessera.iam.domain.tenancy.RealmKey;
@@ -67,7 +68,8 @@ class RefreshBindingDowngradeProbeTest {
                         FakeClientRepository.CONFIDENTIAL_IDENTITY, realm,
                         Set.of(new AuthorizationCode(), new RefreshToken()),
                         ClientAuthMethod.CLIENT_SECRET_POST, Set.of(REDIRECT_URI), Set.of(), Set.of(), List.of(),
-                        Set.of(), null, FakeClientRepository.USER_SCOPES, FakeClientRepository.USER_AUDIENCES));
+                        Set.of(), null, FakeClientRepository.USER_SCOPES, FakeClientRepository.USER_AUDIENCES, null,
+                        SenderConstraint.MTLS));
             }
             return super.findByClientId(realm, clientId);
         }

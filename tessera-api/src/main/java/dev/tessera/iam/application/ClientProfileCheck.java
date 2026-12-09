@@ -5,6 +5,7 @@ import dev.tessera.iam.domain.client.Client;
 import dev.tessera.iam.domain.client.ClientUse;
 import dev.tessera.iam.domain.client.ProfileConformance;
 import dev.tessera.iam.domain.tenancy.RealmKey;
+import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import io.smallrye.mutiny.Uni;
 
 /**
@@ -39,23 +40,40 @@ public final class ClientProfileCheck {
      *         tenant is {@code false}. An unreadable registry fails the {@code Uni}.
      */
     public Uni<Boolean> andConforms(boolean authenticated, RealmKey realm, Client client, ClientUse use) {
+        return conformingProfile(authenticated, realm, client, use).map(profile -> profile != null);
+    }
+
+    /**
+     * Folds the profile check into an authentication result, and gives the profile it was met
+     * under, for a grant that decides the token's binding from it (ADR-IAM-009 D1).
+     *
+     * @param authenticated whether the client authenticated; when {@code false} nothing is read
+     * @param realm         the realm the client authenticated in (never {@code null})
+     * @param client        the authenticated client; may be {@code null} only when not authenticated
+     * @param use           what it authenticated for (never {@code null})
+     * @return the tenant's profile, or {@code null} when the client did not authenticate or does not
+     *         meet it, exactly where {@link #andConforms} is {@code false}. An unreadable registry
+     *         fails the {@code Uni}.
+     */
+    public Uni<SecurityProfile> conformingProfile(boolean authenticated, RealmKey realm, Client client, ClientUse use) {
         if (!authenticated) {
-            return Uni.createFrom().item(Boolean.FALSE);
+            return Uni.createFrom().nullItem();
         }
         return registry.find(realm.tenant()).map(found -> {
             if (found.isEmpty()) {
                 LOG.log(System.Logger.Level.WARNING,
                         "client {0} refused: tenant {1} is not in the tenant registry",
                         client.id().value(), realm.tenant().value());
-                return Boolean.FALSE;
+                return null;
             }
-            ProfileConformance.Verdict verdict = ProfileConformance.check(found.get().profile(), client, use);
+            SecurityProfile profile = found.get().profile();
+            ProfileConformance.Verdict verdict = ProfileConformance.check(profile, client, use);
             if (verdict instanceof ProfileConformance.Verdict.Fails fails) {
                 LOG.log(System.Logger.Level.WARNING, "client {0} refused under the {1} profile: {2}",
-                        client.id().value(), found.get().profile().wireName(), fails.reason());
-                return Boolean.FALSE;
+                        client.id().value(), profile.wireName(), fails.reason());
+                return null;
             }
-            return Boolean.TRUE;
+            return profile;
         });
     }
 

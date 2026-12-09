@@ -32,7 +32,8 @@ import java.util.List;
  * @param scopesSupported                  the OAuth2 scopes offered
  * @param claimsSupported                  the claims the ID token can carry (OIDC Discovery §3)
  * @param tlsClientCertificateBoundAccessTokens whether the server issues certificate-bound
- *                                          (mTLS sender-constrained) access tokens
+ *                                          (mTLS sender-constrained) access tokens: only while it
+ *                                          believes the client certificate (ADR-IAM-009 D1)
  */
 public record OidcCapabilities(
         List<String> responseTypesSupported,
@@ -86,7 +87,8 @@ public record OidcCapabilities(
      *   <li>token signing with asymmetric algorithms only (derived from the signing
      *       algorithm model — symmetric {@code HS*} MACs are unrepresentable and can
      *       never appear here);</li>
-     *   <li>certificate-bound (mTLS sender-constrained) access tokens.</li>
+     *   <li>DPoP-bound access tokens; certificate-bound ones are not advertised, because this
+     *       set states no certificate is believed.</li>
      * </ul>
      *
      * @return the enforced Starter-tier capability set
@@ -117,6 +119,23 @@ public record OidcCapabilities(
      * @throws IllegalArgumentException if the profile is not available
      */
     public static OidcCapabilities enforced(SecurityProfile profile, boolean clientCredentials) {
+        return enforced(profile, clientCredentials, false);
+    }
+
+    /**
+     * The capability set a tenant's security profile enforces, on a deployment that does or does
+     * not believe the client certificate. {@code tls_client_certificate_bound_access_tokens} is
+     * true exactly when it does, because an {@code mtls} client is refused anywhere else
+     * (ADR-IAM-009 D1 consequence 4, ADR-IAM-010 D6).
+     *
+     * @param profile              the tenant's profile (never {@code null})
+     * @param clientCredentials    whether the token endpoint serves {@code client_credentials}
+     * @param certificatesBelieved whether the deployment believes the client certificate its edge forwards
+     * @return the enforced capability set
+     * @throws IllegalArgumentException if the profile is not available
+     */
+    public static OidcCapabilities enforced(
+            SecurityProfile profile, boolean clientCredentials, boolean certificatesBelieved) {
         if (profile == null || !profile.isAvailable()) {
             throw new IllegalArgumentException("no capability set for an unavailable profile: " + profile);
         }
@@ -134,7 +153,7 @@ public record OidcCapabilities(
                 clientCredentials ? CLIENT_ASSERTION_SIGNING_ALGS : List.of(),
                 List.of("public"),
                 asymmetricSigningAlgs,
-                // DPoP proof algorithms accepted at the token endpoint. Narrower than the token
+                // DPoP proof algorithms accepted at the token endpoint, for every client on dpop. Narrower than the token
                 // signing set on purpose: the bundled proof validator verifies ES256 (the de-facto
                 // DPoP algorithm), so discovery advertises exactly that — accepting EdDSA proofs is
                 // a follow-up. "Discovery never lies": this list equals what is enforced.
@@ -143,7 +162,7 @@ public record OidcCapabilities(
                 // Exactly what an ID token can carry: the registered claims, the realm claims, and
                 // the profile claims the email and profile scopes release (IssuedTokenClaims).
                 ID_TOKEN_CLAIMS,
-                true);
+                certificatesBelieved);
     }
 
     /**

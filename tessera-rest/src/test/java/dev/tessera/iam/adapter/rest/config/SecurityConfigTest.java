@@ -11,7 +11,17 @@ import org.junit.jupiter.api.Test;
 class SecurityConfigTest {
 
     private static SecurityConfig minimum(String value) {
-        return () -> value;
+        return new SecurityConfig() {
+            @Override
+            public String minimumProfile() {
+                return value;
+            }
+
+            @Override
+            public boolean allowUnboundClients() {
+                return false;
+            }
+        };
     }
 
     @Test

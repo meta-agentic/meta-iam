@@ -80,6 +80,19 @@ Accumulating toward the first release, `26.1.0 "Andromeda"`.
   refused, and refresh tokens issued earlier mint nothing for a person. Migration V19 adds
   `oauth_client.user_audiences` (not null, empty), `oauth_client.resource_identifier` and
   `refresh_token_family.granted_resources` (both nullable).
+- **A client's sender constraint is registration data (ADR-IAM-009 D1).** Each client is `dpop`,
+  `mtls` or `none`, and one rule decides the binding on the authorization-code and
+  `client_credentials` grants: a `dpop` client's token carries `cnf.jkt` and `token_type` `DPoP`
+  (a confidential client's proof now binds on both grants), an `mtls` client's carries
+  `cnf.x5t#S256` and is refused where the certificate is not believed, and `none` is refused for a
+  public client, on `fapi2`, and unless `iam.security.allow-unbound-clients` is on. Refusals and
+  unbound issuances are logged and counted by reason, grant, tenant and client, with no token
+  material. Discovery advertises `tls_client_certificate_bound_access_tokens` only while the
+  certificate header is believed. **Breaking, and part of the cut-over:**
+  `iam.authflow.require-sender-constraint` is removed; migration V20 adds
+  `oauth_client.sender_constraint` (not null), set to `mtls` for clients that authenticate by mTLS
+  and `dpop` for all others, so confidential clients must send DPoP proofs. First boot registers
+  its client as `dpop` (`iam.bootstrap.client.sender-constraint`).
 
 ### Security
 - Fail-closed startup: a production deployment refuses the well-known development master key.

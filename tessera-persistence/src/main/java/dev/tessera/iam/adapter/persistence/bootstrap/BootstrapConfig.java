@@ -53,6 +53,15 @@ public interface BootstrapConfig {
          */
         Optional<List<String>> userScopes();
 
+        /**
+         * How its tokens are bound (ADR-IAM-009 D1): {@code dpop} unless told otherwise. {@code none}
+         * fails startup unless {@code iam.security.allow-unbound-clients} is on, and {@code mtls}
+         * always does, because first boot runs only in single-tenant mode, where no client
+         * certificate is believed.
+         */
+        @WithDefault("dpop")
+        String senderConstraint();
+
         /** Allowed grants, as wire values. */
         @WithDefault("authorization_code,refresh_token")
         List<String> grants();

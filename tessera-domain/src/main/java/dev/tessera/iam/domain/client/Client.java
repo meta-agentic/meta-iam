@@ -99,4 +99,12 @@ public sealed interface Client permits ConfidentialClient, PublicClient {
     default String resourceIdentifier() {
         return null;
     }
+
+    /**
+     * How this client's tokens are bound (ADR-IAM-009 D1, {@code oauth_client.sender_constraint}):
+     * required, and never selected by a request.
+     *
+     * @return the registered mode; {@link SenderConstraint#DPOP} for every public client
+     */
+    SenderConstraint senderConstraint();
 }
