@@ -35,6 +35,7 @@ public interface ClientCredentialsUseCase {
      *                       registered audiences (never {@code null})
      * @param certThumbprint the {@code x5t#S256} thumbprint of the client certificate the edge
      *                       forwarded, or {@code null}
+     * @param dpopProof      the {@code DPoP} header (RFC 9449), or {@code null}
      */
     record ClientCredentialsCommand(
             RealmKey realm,
@@ -44,7 +45,16 @@ public interface ClientCredentialsUseCase {
             String clientAssertion,
             String scope,
             List<String> resources,
-            String certThumbprint) {
+            String certThumbprint,
+            String dpopProof) {
+
+        /** A request that presented no DPoP proof. */
+        public ClientCredentialsCommand(RealmKey realm, String clientId, String clientSecret,
+                ClientSecretPresentation secretPresentation, String clientAssertion, String scope,
+                List<String> resources, String certThumbprint) {
+            this(realm, clientId, clientSecret, secretPresentation, clientAssertion, scope, resources, certThumbprint,
+                    null);
+        }
 
         /** A request authenticated by a client secret in the body. */
         public ClientCredentialsCommand(RealmKey realm, String clientId, String clientSecret, String scope,

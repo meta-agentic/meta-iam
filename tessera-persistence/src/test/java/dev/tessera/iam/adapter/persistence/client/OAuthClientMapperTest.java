@@ -9,12 +9,15 @@ import dev.tessera.iam.domain.client.Client;
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ConfidentialClient;
 import dev.tessera.iam.domain.client.PublicClient;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.client.grant.RefreshToken;
 import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 @DisplayName("OAuthClientMapper — entity → domain Client")
 class OAuthClientMapperTest {
@@ -27,6 +30,7 @@ class OAuthClientMapperTest {
         e.clientKey = "client-key";
         e.clientType = type;
         e.authMethod = authMethod;
+        e.senderConstraint = "MTLS".equals(authMethod) ? "mtls" : "dpop";
         e.allowedGrants = grants;
         e.createdAt = Instant.EPOCH;
         return e;
@@ -94,6 +98,54 @@ class OAuthClientMapperTest {
         OAuthClientEntity e = entity(ClientType.CONFIDENTIAL, null, "authorization_code");
         assertThatThrownBy(() -> OAuthClientMapper.toDomain(e))
                 .isInstanceOf(IllegalStateException.class);
+    }
+
+    @ParameterizedTest
+    @EnumSource(SenderConstraint.class)
+    @DisplayName("a secret client's stored mode maps to its mode")
+    void mapsSenderConstraint(SenderConstraint mode) {
+        OAuthClientEntity e = entity(ClientType.CONFIDENTIAL, "CLIENT_SECRET_BASIC", "authorization_code");
+        e.senderConstraint = mode.wireName();
+        assertThat(OAuthClientMapper.toDomain(e).senderConstraint()).isEqualTo(mode);
+    }
+
+    @Test
+    @DisplayName("a public client maps as dpop")
+    void publicClientIsDpop() {
+        assertThat(OAuthClientMapper.toDomain(entity(ClientType.PUBLIC, null, "authorization_code")).senderConstraint())
+                .isEqualTo(SenderConstraint.DPOP);
+    }
+
+    @Test
+    @DisplayName("a missing mode fails loudly rather than defaulting (bad registry data)")
+    void missingSenderConstraintRejected() {
+        OAuthClientEntity e = entity(ClientType.CONFIDENTIAL, "CLIENT_SECRET_BASIC", "authorization_code");
+        e.senderConstraint = null;
+        assertThatThrownBy(() -> OAuthClientMapper.toDomain(e)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("an unknown mode fails loudly (bad registry data)")
+    void unknownSenderConstraintRejected() {
+        OAuthClientEntity e = entity(ClientType.CONFIDENTIAL, "CLIENT_SECRET_BASIC", "authorization_code");
+        e.senderConstraint = "bearer";
+        assertThatThrownBy(() -> OAuthClientMapper.toDomain(e)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("a public client stored as none fails loudly (bad registry data)")
+    void unboundPublicClientRejected() {
+        OAuthClientEntity e = entity(ClientType.PUBLIC, null, "authorization_code");
+        e.senderConstraint = "none";
+        assertThatThrownBy(() -> OAuthClientMapper.toDomain(e)).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("an mTLS-authenticated client stored as dpop fails loudly (bad registry data)")
+    void mtlsClientOnDpopRejected() {
+        OAuthClientEntity e = entity(ClientType.CONFIDENTIAL, "MTLS", "client_credentials");
+        e.senderConstraint = "dpop";
+        assertThatThrownBy(() -> OAuthClientMapper.toDomain(e)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

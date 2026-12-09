@@ -85,6 +85,7 @@ class DbClientRepositoryIT {
         e.baselineId = new UUID(0L, 0L);
         e.clientKey = key;
         e.clientType = ClientType.CONFIDENTIAL;
+        e.senderConstraint = "dpop";
         e.authMethod = "CLIENT_SECRET_BASIC";
         e.allowedGrants = "authorization_code";
         e.redirectUris = "https://client.example/callback";
@@ -100,6 +101,7 @@ class DbClientRepositoryIT {
         e.baselineId = new UUID(0L, 0L);
         e.clientKey = key;
         e.clientType = ClientType.PUBLIC;
+        e.senderConstraint = "dpop";
         e.allowedGrants = "authorization_code";
         e.redirectUris = redirectUris;
         e.createdAt = T0;
@@ -511,9 +513,9 @@ class DbClientRepositoryIT {
         // since a null tenant_id never equals the bound tenant.
         asserter.assertFailedWith(
                 () -> scoped(tenant, s -> s.createNativeQuery(
-                                "insert into oauth_client (id, tenant_id, baseline_id, client_key, client_type,"
+                                "insert into oauth_client (id, tenant_id, baseline_id, client_key, client_type, sender_constraint,"
                                         + " allowed_grants, audiences, created_at)"
-                                        + " values (:id, null, :baseline, 'unbound-sql', 'CONFIDENTIAL',"
+                                        + " values (:id, null, :baseline, 'unbound-sql', 'CONFIDENTIAL', 'dpop',"
                                         + " 'client_credentials', 'https://orders.example', now())")
                         .setParameter("id", UUID.randomUUID())
                         .setParameter("baseline", new UUID(0L, 0L))

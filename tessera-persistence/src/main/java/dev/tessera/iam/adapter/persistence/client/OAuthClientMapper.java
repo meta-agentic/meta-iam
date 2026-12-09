@@ -6,6 +6,7 @@ import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ClientId;
 import dev.tessera.iam.domain.client.ConfidentialClient;
 import dev.tessera.iam.domain.client.PublicClient;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.client.SignInTheme;
 import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.client.grant.ClientCredentials;
@@ -27,7 +28,7 @@ import java.util.Set;
  * confidential client its {@code client_credentials} scopes, audiences and roles); the client
  * secret stays in persistence and is verified separately by {@link Argon2ClientSecretVerifier}.
  * Corrupt registry data (an unknown grant token, a confidential client with no auth method, a
- * malformed scope, audience or role) fails loudly rather than degrading into a silently weaker
+ * missing or forbidden sender constraint, a malformed scope, audience or role) fails loudly rather than degrading into a silently weaker
  * client.
  */
 final class OAuthClientMapper {
@@ -44,14 +45,29 @@ final class OAuthClientMapper {
         SignInTheme theme = entity.signInTheme == null ? null : new SignInTheme(entity.signInTheme);
         Set<String> userScopes = parseWhitespaceList(entity.userScopes);
         Set<String> userAudiences = parseWhitespaceList(entity.userAudiences);
+        SenderConstraint mode = senderConstraint(entity);
         return switch (entity.clientType) {
             case CONFIDENTIAL -> new ConfidentialClient(id, realm, grants, authMethod(entity), redirectUris,
                     parseWhitespaceList(entity.allowedScopes), parseWhitespaceList(entity.audiences),
                     List.copyOf(parseWhitespaceList(entity.roles)), postLogoutRedirectUris, theme, userScopes,
-                    userAudiences, entity.resourceIdentifier);
-            case PUBLIC -> new PublicClient(id, realm, grants, redirectUris, postLogoutRedirectUris, theme, userScopes,
-                    userAudiences);
+                    userAudiences, entity.resourceIdentifier, mode);
+            case PUBLIC -> {
+                if (mode != SenderConstraint.DPOP) {
+                    throw new IllegalStateException(
+                            "Public client " + entity.id + " has the sender constraint " + mode.wireName());
+                }
+                yield new PublicClient(id, realm, grants, redirectUris, postLogoutRedirectUris, theme, userScopes,
+                        userAudiences);
+            }
         };
+    }
+
+    /** The stored mode; a missing or unknown one fails loudly rather than defaulting (ADR-IAM-009 D1). */
+    private static SenderConstraint senderConstraint(OAuthClientEntity entity) {
+        if (entity.senderConstraint == null) {
+            throw new IllegalStateException("Client " + entity.id + " has no sender_constraint");
+        }
+        return SenderConstraint.fromWireName(entity.senderConstraint);
     }
 
     private static Set<String> parseWhitespaceList(String value) {

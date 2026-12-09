@@ -42,6 +42,9 @@ import java.util.Set;
  *                      {@code null}, may be empty: such a client obtains no token for a person)
  * @param resourceIdentifier the resource this client is, for the audience comparison at
  *                      introspection (an absolute URI with no fragment), or {@code null}
+ * @param senderConstraint how its tokens are bound (ADR-IAM-009 D1); one its authentication
+ *                      method permits ({@link SenderConstraint#permits(ClientAuthMethod)}), never
+ *                      {@code null}
  */
 public record ConfidentialClient(
         ClientId id,
@@ -56,7 +59,31 @@ public record ConfidentialClient(
         SignInTheme signInTheme,
         Set<String> userScopes,
         Set<String> userAudiences,
-        String resourceIdentifier) implements Client {
+        String resourceIdentifier,
+        SenderConstraint senderConstraint) implements Client {
+
+    /**
+     * A client with the mode {@link SenderConstraint#defaultFor(ClientAuthMethod)} gives its
+     * authentication method: the mode first boot and the cut-over give a client nobody chose one for.
+     */
+    public ConfidentialClient(
+            ClientId id,
+            RealmKey realm,
+            Set<GrantType> allowedGrants,
+            ClientAuthMethod authMethod,
+            Set<String> redirectUris,
+            Set<String> allowedScopes,
+            Set<String> audiences,
+            List<String> roles,
+            Set<String> postLogoutRedirectUris,
+            SignInTheme signInTheme,
+            Set<String> userScopes,
+            Set<String> userAudiences,
+            String resourceIdentifier) {
+        this(id, realm, allowedGrants, authMethod, redirectUris, allowedScopes, audiences, roles,
+                postLogoutRedirectUris, signInTheme, userScopes, userAudiences, resourceIdentifier,
+                authMethod == null ? null : SenderConstraint.defaultFor(authMethod));
+    }
 
     /** A client that is no resource: at introspection it sees only its own tokens. */
     public ConfidentialClient(
@@ -186,6 +213,13 @@ public record ConfidentialClient(
                     resourceIdentifier);
         }
         roles.forEach(role -> require(isToken(role), "roles", role));
+        if (senderConstraint == null) {
+            throw new IllegalArgumentException("ConfidentialClient senderConstraint must not be null");
+        }
+        if (!senderConstraint.permits(authMethod)) {
+            throw new IllegalArgumentException("ConfidentialClient authenticating by " + authMethod
+                    + " may not hold the sender constraint " + senderConstraint.wireName());
+        }
         // Defensive copy + unmodifiable view: the record stays immutable even if the
         // caller mutates the set it passed in.
         allowedGrants = Collections.unmodifiableSet(new HashSet<>(allowedGrants));

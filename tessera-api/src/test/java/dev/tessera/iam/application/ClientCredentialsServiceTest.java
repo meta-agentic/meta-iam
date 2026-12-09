@@ -11,7 +11,9 @@ import dev.tessera.iam.application.port.out.ClientKeySourcePort;
 import dev.tessera.iam.application.port.out.ClientKeySourcePort.AssertionTrust;
 import dev.tessera.iam.application.port.out.ClientRepositoryPort;
 import dev.tessera.iam.application.port.out.ClientSecretVerifierPort;
+import dev.tessera.iam.application.port.out.DpopProofValidatorPort;
 import dev.tessera.iam.application.port.out.OpaqueIdentifierPort;
+import dev.tessera.iam.application.port.out.SenderConstraintEventPort;
 import dev.tessera.iam.application.port.out.TokenSignerPort;
 import dev.tessera.iam.domain.authcode.AuthorizationError;
 import dev.tessera.iam.domain.authflow.ClaimContext;
@@ -20,7 +22,10 @@ import dev.tessera.iam.domain.client.Client;
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ClientId;
 import dev.tessera.iam.domain.client.ConfidentialClient;
+import dev.tessera.iam.domain.client.ClientSecretPresentation;
 import dev.tessera.iam.domain.client.PublicClient;
+import dev.tessera.iam.domain.client.SenderBinding;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.client.grant.ClientCredentials;
 import dev.tessera.iam.domain.client.grant.GrantType;
@@ -80,27 +85,47 @@ class ClientCredentialsServiceTest {
                 "profile-service", confidential("profile-service", CC, Set.of("profile"), AUDIENCES,
                         ClientAuthMethod.CLIENT_SECRET_POST),
                 "workload", new ConfidentialClient(WORKLOAD, TENANT_A, CC, ClientAuthMethod.WORKLOAD_IDENTITY, Set.of(),
-                        Set.of("orders.read"), AUDIENCES, List.of()),
+                        Set.of("orders.read"), AUDIENCES, List.of(), Set.of(), null, Set.of(), Set.of(), null,
+                        SenderConstraint.DPOP),
                 "keyed", new ConfidentialClient(KEYED, TENANT_A, CC, ClientAuthMethod.PRIVATE_KEY_JWT, Set.of(),
-                        Set.of("orders.read"), AUDIENCES, List.of()));
+                        Set.of("orders.read"), AUDIENCES, List.of(), Set.of(), null, Set.of(), Set.of(), null,
+                        SenderConstraint.DPOP),
+                "dpop-service", bound("dpop-service", SenderConstraint.DPOP),
+                "mtls-service", bound("mtls-service", SenderConstraint.MTLS));
     }
 
+    /**
+     * A secret client declared {@code none}: the tests of everything but the binding run with unbound
+     * clients allowed, so their tokens carry no {@code cnf}.
+     */
     private static ConfidentialClient confidential(
             String key, Set<GrantType> grants, Set<String> scopes, Set<String> audiences, ClientAuthMethod auth) {
         return new ConfidentialClient(new ClientId(UUID.randomUUID()), TENANT_A, grants,
-                auth, Set.of(), scopes, audiences, List.of("ops", "reader"));
+                auth, Set.of(), scopes, audiences, List.of("ops", "reader"), Set.of(), null, Set.of(), Set.of(), null,
+                auth == ClientAuthMethod.MTLS ? SenderConstraint.MTLS : SenderConstraint.NONE);
     }
+
+    private static ConfidentialClient bound(String key, SenderConstraint mode) {
+        return new ConfidentialClient(new ClientId(UUID.randomUUID()), TENANT_A, CC, ClientAuthMethod.CLIENT_SECRET_POST,
+                Set.of(), Set.of("orders.read"), AUDIENCES, List.of(), Set.of(), null, Set.of(), Set.of(), null, mode);
+    }
+
+    /** Certificates believed and unbound clients allowed: every mode is usable. */
+    private static final SenderBinding.Deployment PERMISSIVE = new SenderBinding.Deployment(true, true);
+    private static final String GOOD_PROOF = "a-valid-proof";
+    private static final String JKT = "jkt-of-the-proof";
+    private final List<SenderConstraintEventPort.Event> events = new ArrayList<>();
 
     private ClientRepositoryPort registry() {
         Map<String, Client> registry = clientsOfTenantA();
         return (realm, clientId) -> Uni.createFrom().item(realm.equals(TENANT_A) ? registry.get(clientId) : null);
     }
 
-    private ClientCredentialsService service(boolean requireSenderConstraint) {
-        return service(requireSenderConstraint, new RegisteredClientClaimSource(registry()));
+    private ClientCredentialsService service(SenderBinding.Deployment deployment) {
+        return service(deployment, new RegisteredClientClaimSource(registry()));
     }
 
-    private ClientCredentialsService service(boolean requireSenderConstraint, ClaimSourcePort claimSource) {
+    private ClientCredentialsService service(SenderBinding.Deployment deployment, ClaimSourcePort claimSource) {
         ClientRepositoryPort clients = registry();
         // Like the Argon2 verifier: true only for a known confidential client and its secret.
         ClientSecretVerifierPort secrets = (realm, id, secret) -> {
@@ -149,18 +174,30 @@ class ClientCredentialsServiceTest {
             assertionBudgets.add(budget);
             return Uni.createFrom().item(trust != null && GOOD_ASSERTION.equals(assertion));
         };
+        // Like the JOSE validator: only the one valid proof yields a thumbprint.
+        DpopProofValidatorPort dpop = request -> Uni.createFrom().item(GOOD_PROOF.equals(request.proofJwt())
+                ? new DpopProofValidatorPort.Result.Valid(JKT)
+                : new DpopProofValidatorPort.Result.Invalid("bad proof"));
+        SenderConstraintResolver senders = new SenderConstraintResolver(dpop, events::add, ISSUER + "/token", deployment);
         return new ClientCredentialsService(clients, secrets, keys, assertions, claimSource, signer, ids,
-                Clock.fixed(NOW, ZoneOffset.UTC), ISSUER, TTL, requireSenderConstraint, StandardProfiles.CHECK);
+                Clock.fixed(NOW, ZoneOffset.UTC), ISSUER, TTL, senders, StandardProfiles.CHECK);
     }
 
     private TokenResult issue(String clientId, String secret, String scope, List<String> resources) {
-        return issue(TENANT_A, clientId, secret, scope, resources, null, false);
+        return issue(TENANT_A, clientId, secret, scope, resources, null, PERMISSIVE);
     }
 
     private TokenResult issue(RealmKey realm, String clientId, String secret, String scope, List<String> resources,
-            String cert, boolean requireSenderConstraint) {
-        return service(requireSenderConstraint)
+            String cert, SenderBinding.Deployment deployment) {
+        return service(deployment)
                 .issue(new ClientCredentialsCommand(realm, clientId, secret, scope, resources, cert))
+                .await().indefinitely();
+    }
+
+    private TokenResult issueBound(String clientId, String cert, String proof, SenderBinding.Deployment deployment) {
+        return service(deployment)
+                .issue(new ClientCredentialsCommand(TENANT_A, clientId, SECRET, ClientSecretPresentation.POST, null, null,
+                        List.of(), cert, proof))
                 .await().indefinitely();
     }
 
@@ -242,24 +279,91 @@ class ClientCredentialsServiceTest {
     @Test
     @DisplayName("a client of tenant A cannot obtain a token in tenant B; it still can in A")
     void clientIsBoundToItsTenant() {
-        assertFailed(issue(TENANT_B, "service", SECRET, null, List.of(), null, false),
+        assertFailed(issue(TENANT_B, "service", SECRET, null, List.of(), null, PERMISSIVE),
                 AuthorizationError.INVALID_CLIENT);
         assertThat(signed.get()).isNull();
-        assertThat(issue(TENANT_A, "service", SECRET, null, List.of(), null, false))
+        assertThat(issue(TENANT_A, "service", SECRET, null, List.of(), null, PERMISSIVE))
                 .isInstanceOf(TokenResult.Issued.class);
     }
 
     @Test
-    @DisplayName("a presented certificate binds the token; without one it is refused when sender-constraint is required")
-    void senderConstraintFollowsTheAuthorizationCodePath() {
-        assertThat(issue(TENANT_A, "service", SECRET, null, List.of(), "thumb", true))
-                .isInstanceOf(TokenResult.Issued.class);
+    @DisplayName("dpop: a valid proof binds cnf.jkt and the token type is DPoP")
+    void dpopClientIsBoundToItsProof() {
+        TokenResult result = issueBound("dpop-service", null, GOOD_PROOF, PERMISSIVE);
+
+        assertThat(result).isInstanceOfSatisfying(TokenResult.Issued.class,
+                issued -> assertThat(issued.tokenType()).isEqualTo("DPoP"));
+        assertThat(signed.get().claims()).containsEntry("cnf", Map.of("jkt", JKT));
+    }
+
+    @Test
+    @DisplayName("dpop: no proof is invalid_dpop_proof, and the mismatch is recorded")
+    void dpopClientWithoutProofIsRefused() {
+        assertFailed(issueBound("dpop-service", null, null, PERMISSIVE), AuthorizationError.INVALID_DPOP_PROOF);
+        assertThat(events).extracting(SenderConstraintEventPort.Event::kind)
+                .containsExactly(SenderConstraintEventPort.Kind.BINDING_MISMATCH);
+    }
+
+    @Test
+    @DisplayName("dpop: an invalid proof is invalid_dpop_proof")
+    void dpopClientWithInvalidProofIsRefused() {
+        assertFailed(issueBound("dpop-service", null, "forged", PERMISSIVE), AuthorizationError.INVALID_DPOP_PROOF);
+    }
+
+    @Test
+    @DisplayName("dpop: a believed certificate does not replace the proof")
+    void dpopClientCertificateIsNoProof() {
+        assertFailed(issueBound("dpop-service", "thumb", null, PERMISSIVE), AuthorizationError.INVALID_DPOP_PROOF);
+    }
+
+    @Test
+    @DisplayName("mtls: a believed certificate binds cnf.x5t#S256 and the token type stays Bearer")
+    void mtlsClientIsBoundToItsCertificate() {
+        TokenResult result = issueBound("mtls-service", "thumb", GOOD_PROOF, PERMISSIVE);
+
+        assertThat(result).isInstanceOfSatisfying(TokenResult.Issued.class,
+                issued -> assertThat(issued.tokenType()).isEqualTo("Bearer"));
         assertThat(signed.get().claims()).containsEntry("cnf", Map.of("x5t#S256", "thumb"));
-        assertFailed(issue(TENANT_A, "service", SECRET, null, List.of(), null, true),
-                AuthorizationError.INVALID_REQUEST);
-        // An mTLS client never authenticates by a secret, so it does not get as far as the binding.
-        assertFailed(issue(TENANT_A, "mtls-auth", SECRET, null, List.of(), null, false),
+    }
+
+    @Test
+    @DisplayName("mtls: no certificate is invalid_request")
+    void mtlsClientWithoutCertificateIsRefused() {
+        assertFailed(issueBound("mtls-service", null, null, PERMISSIVE), AuthorizationError.INVALID_REQUEST);
+    }
+
+    @Test
+    @DisplayName("mtls: where the certificate is not believed the client is refused, and that is recorded")
+    void mtlsClientWhereCertificatesAreNotBelievedIsRefused() {
+        assertFailed(issueBound("mtls-service", null, null, new SenderBinding.Deployment(false, true)),
                 AuthorizationError.INVALID_CLIENT);
+        assertThat(events).extracting(SenderConstraintEventPort.Event::kind)
+                .containsExactly(SenderConstraintEventPort.Kind.CERTIFICATE_NOT_BELIEVED);
+    }
+
+    @Test
+    @DisplayName("none: refused while unbound clients are not allowed")
+    void unboundClientIsRefusedWhereNotAllowed() {
+        assertFailed(issue(TENANT_A, "service", SECRET, null, List.of(), null, new SenderBinding.Deployment(true, false)),
+                AuthorizationError.INVALID_CLIENT);
+        assertThat(signed.get()).isNull();
+    }
+
+    @Test
+    @DisplayName("none: each unbound issuance is counted, with the client, realm and grant")
+    void unboundIssuanceIsRecorded() {
+        issue("service", SECRET, null, List.of());
+
+        assertThat(events).containsExactly(new SenderConstraintEventPort.Event(
+                SenderConstraintEventPort.Kind.UNBOUND_ISSUED, TENANT_A, "service",
+                SenderConstraintEventPort.Grant.CLIENT_CREDENTIALS, SenderConstraint.NONE, null));
+    }
+
+    @Test
+    @DisplayName("an mTLS-authenticated client never authenticates by a secret, so it does not reach the binding")
+    void mtlsAuthenticatedClientWithSecretIsRefused() {
+        assertFailed(issue("mtls-auth", SECRET, null, List.of()), AuthorizationError.INVALID_CLIENT);
+        assertThat(events).isEmpty();
     }
 
     @Test
@@ -267,7 +371,7 @@ class ClientCredentialsServiceTest {
     void verifierRunsOnceOnEveryPath() {
         Map<String, Runnable> paths = new java.util.LinkedHashMap<>();
         paths.put("unknown client", () -> issue("nobody", SECRET, null, List.of()));
-        paths.put("other tenant", () -> issue(TENANT_B, "service", SECRET, null, List.of(), null, false));
+        paths.put("other tenant", () -> issue(TENANT_B, "service", SECRET, null, List.of(), null, PERMISSIVE));
         paths.put("public client", () -> issue("spa", SECRET, null, List.of()));
         paths.put("missing secret", () -> issue("service", null, null, List.of()));
         paths.put("wrong secret", () -> issue("service", "wrong", null, List.of()));
@@ -282,8 +386,9 @@ class ClientCredentialsServiceTest {
     }
 
     private TokenResult issueWithAssertion(String clientId, String assertion) {
-        return service(false)
-                .issue(new ClientCredentialsCommand(TENANT_A, clientId, null, assertion, null, List.of(), null))
+        return service(PERMISSIVE)
+                .issue(new ClientCredentialsCommand(TENANT_A, clientId, null, ClientSecretPresentation.POST, assertion,
+                        null, List.of(), null, GOOD_PROOF))
                 .await().indefinitely();
     }
 
@@ -341,7 +446,7 @@ class ClientCredentialsServiceTest {
         ClaimSourcePort foreign = (subject, realm, scopes) ->
                 Uni.createFrom().item(new ClaimContext(new Subject(subject.subjectId(), TENANT_B), TENANT_B,
                         List.of(), scopes));
-        TokenResult result = service(false, foreign)
+        TokenResult result = service(PERMISSIVE, foreign)
                 .issue(new ClientCredentialsCommand(TENANT_A, "profile-service", SECRET, "profile", List.of(), null))
                 .await().indefinitely();
 

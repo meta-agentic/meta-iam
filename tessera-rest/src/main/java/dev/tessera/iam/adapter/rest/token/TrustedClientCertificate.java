@@ -34,6 +34,15 @@ public class TrustedClientCertificate {
     }
 
     /**
+     * Whether the header is believed on this deployment: the trust switch is on and the
+     * deployment is not single-tenant. An {@code mtls} client is refused wherever it is not
+     * (ADR-IAM-009 D1 consequence 2), and discovery advertises certificate-bound tokens only where it is.
+     */
+    public boolean believed() {
+        return trusted;
+    }
+
+    /**
      * The thumbprint of the certificate the edge asserted.
      *
      * @param headerValue the header's value, or {@code null}

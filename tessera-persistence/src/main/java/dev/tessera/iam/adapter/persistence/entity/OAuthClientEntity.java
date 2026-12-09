@@ -150,6 +150,14 @@ public class OAuthClientEntity extends PanacheEntityBase {
     @Column(name = "resource_identifier")
     public String resourceIdentifier;
 
+    /**
+     * How the client's tokens are bound (ADR-IAM-009 D1): {@code dpop}, {@code mtls} or
+     * {@code none}, required, with no default in the database. The {@code CHECK} constraints of V20
+     * refuse a mode the client's kind or authentication method may not hold.
+     */
+    @Column(name = "sender_constraint", nullable = false, length = 8)
+    public String senderConstraint;
+
     /** Creation instant (UTC). */
     @Column(name = "created_at", nullable = false, updatable = false)
     public Instant createdAt;

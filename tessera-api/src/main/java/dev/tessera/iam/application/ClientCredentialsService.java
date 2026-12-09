@@ -10,17 +10,17 @@ import dev.tessera.iam.application.port.out.ClientKeySourcePort;
 import dev.tessera.iam.application.port.out.ClientRepositoryPort;
 import dev.tessera.iam.application.port.out.ClientSecretVerifierPort;
 import dev.tessera.iam.application.port.out.OpaqueIdentifierPort;
+import dev.tessera.iam.application.port.out.SenderConstraintEventPort;
 import dev.tessera.iam.application.port.out.TokenSignerPort;
 import dev.tessera.iam.domain.authcode.AuthorizationError;
 import dev.tessera.iam.domain.authcode.IssuedTokenClaims;
 import dev.tessera.iam.domain.authflow.ClaimContributor;
 import dev.tessera.iam.domain.authflow.Subject;
 import dev.tessera.iam.domain.client.Client;
-import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ConfidentialClient;
 import dev.tessera.iam.domain.client.grant.ClientCredentials;
 import dev.tessera.iam.domain.token.ClaimSet;
-import dev.tessera.iam.domain.token.Confirmation;
+import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import io.smallrye.mutiny.Uni;
 import java.time.Clock;
 import java.time.Duration;
@@ -47,8 +47,10 @@ import java.util.Set;
  *       ({@code invalid_target}, RFC 8707): an indicator can narrow the audience, never widen it,
  *       and a client with no registered audience is issued no token, because {@code aud} is never
  *       the issuer;</li>
- *   <li>the token is sender-constrained by the client certificate exactly as on the
- *       authorization-code path.</li>
+ *   <li>the token is bound as the client's registered mode requires, by the same
+ *       {@link SenderConstraintResolver} as the authorization-code path (ADR-IAM-009 D1): a DPoP
+ *       proof for {@code dpop}, a believed certificate for {@code mtls}, nothing for an allowed
+ *       {@code none}.</li>
  * </ol>
  *
  * <p>The token's {@code sub} and {@code client_id} are the client. Its roles come from the
@@ -57,8 +59,6 @@ import java.util.Set;
  * refresh token is issued (RFC 6749 §4.4.3).
  */
 public final class ClientCredentialsService implements ClientCredentialsUseCase {
-
-    private static final String TOKEN_TYPE_BEARER = "Bearer";
 
     private final ClientProfileCheck profiles;
     private final ClientRepositoryPort clients;
@@ -71,13 +71,12 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
     private final Clock clock;
     private final String issuer;
     private final Duration accessTokenTtl;
-    private final boolean requireSenderConstraint;
+    private final SenderConstraintResolver senders;
     private final ClaimContributor contributor = new ClaimContributor();
 
     /**
-     * @param requireSenderConstraint whether a client that presents no certificate is refused
-     *                                ({@code true}) or issued a plain Bearer token; the same
-     *                                setting as the authorization-code path
+     * @param senders binds the token as the client's mode requires; the same instance as the
+     *                authorization-code path
      */
     public ClientCredentialsService(
             ClientRepositoryPort clients,
@@ -90,7 +89,7 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
             Clock clock,
             String issuer,
             Duration accessTokenTtl,
-            boolean requireSenderConstraint,
+            SenderConstraintResolver senders,
             ClientProfileCheck profiles) {
         if (profiles == null) {
             throw new IllegalArgumentException("profiles must not be null");
@@ -113,7 +112,7 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
             throw new IllegalArgumentException("accessTokenTtl must be positive");
         }
         this.accessTokenTtl = accessTokenTtl;
-        this.requireSenderConstraint = requireSenderConstraint;
+        this.senders = requireNonNull(senders, "senders");
     }
 
     @Override
@@ -121,9 +120,9 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
         requireNonNull(command, "command");
         return clients.findByClientId(command.realm(), command.clientId())
                 .flatMap(client -> authenticate(command, client)
-                        .flatMap(ok -> profiles.andConforms(ok, command.realm(), client, ClientUse.ACTS_FOR_ITSELF))
-                        .flatMap(authenticated -> authenticated
-                                ? authorize(command, (ConfidentialClient) client)
+                        .flatMap(ok -> profiles.conformingProfile(ok, command.realm(), client, ClientUse.ACTS_FOR_ITSELF))
+                        .flatMap(profile -> profile != null
+                                ? authorize(command, (ConfidentialClient) client, profile)
                                 : failed(AuthorizationError.INVALID_CLIENT, "client authentication failed")));
     }
 
@@ -135,7 +134,8 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
                 false);
     }
 
-    private Uni<TokenResult> authorize(ClientCredentialsCommand command, ConfidentialClient client) {
+    private Uni<TokenResult> authorize(
+            ClientCredentialsCommand command, ConfidentialClient client, SecurityProfile profile) {
         if (client.allowedGrants().stream().noneMatch(ClientCredentials.class::isInstance)) {
             return failed(AuthorizationError.UNAUTHORIZED_CLIENT,
                     "the client is not registered for the client_credentials grant");
@@ -158,33 +158,37 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
             return failed(AuthorizationError.INVALID_TARGET,
                     "a requested resource is not an audience of the client");
         }
-        Confirmation cnf = null;
-        if (command.certThumbprint() != null && !command.certThumbprint().isBlank()) {
-            cnf = new Confirmation.MtlsX5tS256(command.certThumbprint());
-        } else if (requireSenderConstraint || client.authMethod() == ClientAuthMethod.MTLS) {
-            // The same rule as the authorization-code path (TokenService#resolveBinding).
-            return failed(AuthorizationError.INVALID_REQUEST,
-                    "a client certificate is required for a confidential client");
-        }
-        return mint(command, scopes, audience, cnf);
+        Set<String> granted = scopes;
+        Set<String> named = audience;
+        Instant now = clock.instant();
+        SenderConstraintResolver.Request binding = new SenderConstraintResolver.Request(
+                command.realm(), command.clientId(), SenderConstraintEventPort.Grant.CLIENT_CREDENTIALS, profile,
+                client, command.dpopProof(), command.certThumbprint(), now);
+        return senders.resolve(binding).flatMap(resolution -> switch (resolution) {
+            case SenderConstraintResolver.Resolution.Refused refused -> failed(refused.error(), refused.description());
+            case SenderConstraintResolver.Resolution.Bound bound -> mint(command, granted, named, bound, binding, now);
+        });
     }
 
     private Uni<TokenResult> mint(
-            ClientCredentialsCommand command, Set<String> scopes, Set<String> audience, Confirmation cnf) {
-        Instant now = clock.instant();
+            ClientCredentialsCommand command, Set<String> scopes, Set<String> audience,
+            SenderConstraintResolver.Resolution.Bound bound, SenderConstraintResolver.Request binding, Instant now) {
         Instant expiry = now.plus(accessTokenTtl);
         String clientId = command.clientId();
         String jti = identifiers.newTokenId();
-        ClaimSet base = cnf == null
+        ClaimSet base = bound.unbound()
                 ? IssuedTokenClaims.accessToken(issuer, clientId, clientId, audience, scopes, jti, now, expiry)
-                : IssuedTokenClaims.accessToken(issuer, clientId, clientId, audience, scopes, jti, now, expiry, cnf);
-        Set<String> granted = scopes;
-        return claimSource.loadClaimContext(new Subject(clientId, command.realm()), command.realm(), granted)
+                : IssuedTokenClaims.accessToken(issuer, clientId, clientId, audience, scopes, jti, now, expiry,
+                        bound.cnf());
+        return claimSource.loadClaimContext(new Subject(clientId, command.realm()), command.realm(), scopes)
                 .map(context -> IssuedTokenClaims.withRealm(contributor.contribute(base, context), command.realm()))
                 .flatMap(claims -> signer.sign(command.realm(), "at+jwt", claims))
-                .map(token -> new TokenResult.Issued(
-                        token, TOKEN_TYPE_BEARER, null, accessTokenTtl.toSeconds(),
-                        String.join(" ", granted), null));
+                .map(token -> {
+                    senders.issued(binding, bound, false);
+                    return new TokenResult.Issued(
+                            token, bound.tokenType(), null, accessTokenTtl.toSeconds(),
+                            String.join(" ", scopes), null);
+                });
     }
 
     private static Set<String> requestedScopes(String scope) {

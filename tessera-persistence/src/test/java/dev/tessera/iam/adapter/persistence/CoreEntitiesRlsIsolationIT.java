@@ -127,6 +127,7 @@ class CoreEntitiesRlsIsolationIT {
         entity.baselineId = UUID.randomUUID();
         entity.clientKey = clientKey;
         entity.clientType = ClientType.CONFIDENTIAL;
+        entity.senderConstraint = "dpop";
         entity.authMethod = "CLIENT_SECRET_BASIC";
         entity.allowedGrants = "authorization_code";
         entity.createdAt = T0;

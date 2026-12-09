@@ -107,6 +107,7 @@ class NoCrossTenantLeakageIT {
         e.baselineId = UUID.randomUUID();
         e.clientKey = m.clientKey();
         e.clientType = ClientType.CONFIDENTIAL;
+        e.senderConstraint = "dpop";
         e.authMethod = "CLIENT_SECRET_BASIC";
         e.allowedGrants = "authorization_code";
         e.createdAt = T0;

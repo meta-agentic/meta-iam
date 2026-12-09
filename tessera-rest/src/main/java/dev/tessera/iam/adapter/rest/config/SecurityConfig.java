@@ -5,7 +5,7 @@ import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithDefault;
 
 /**
- * Deployment-wide security settings (ADR-IAM-010 D2).
+ * Deployment-wide security settings (ADR-IAM-010 D2 and D3).
  */
 @ConfigMapping(prefix = "iam.security")
 public interface SecurityConfig {
@@ -17,6 +17,15 @@ public interface SecurityConfig {
      */
     @WithDefault("standard")
     String minimumProfile();
+
+    /**
+     * Whether a confidential client registered with the sender constraint {@code none} may be
+     * issued unbound tokens (ADR-IAM-009 D1, ADR-IAM-010 D3). Off by default: then a client declared
+     * {@code none} fails startup, and one stored as {@code none} is refused at use. Even on, it never
+     * applies to a public client, a workload-identity client, or a tenant on {@code fapi2}.
+     */
+    @WithDefault("false")
+    boolean allowUnboundClients();
 
     /**
      * The parsed minimum.

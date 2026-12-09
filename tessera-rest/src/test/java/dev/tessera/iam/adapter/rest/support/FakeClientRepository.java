@@ -8,6 +8,7 @@ import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ClientId;
 import dev.tessera.iam.domain.client.ConfidentialClient;
 import dev.tessera.iam.domain.client.PublicClient;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.client.SignInTheme;
 import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.client.grant.ClientCredentials;
@@ -32,6 +33,10 @@ import java.util.UUID;
  *       authorization-code grant, to exercise the {@code unauthorized_client} path;</li>
  *   <li>the workload-identity clients of {@link FakeWorkloads}, in {@link #MACHINE_TENANT} only.</li>
  * </ul>
+ * Every confidential client above is registered {@code mtls} (the test profile believes the
+ * certificate header), so those tests bind to {@link TestClientCertificate}. The sender-constraint
+ * tests use {@link #CONFIDENTIAL_DPOP_CLIENT_ID} ({@code dpop}) and
+ * {@link #CONFIDENTIAL_UNBOUND_CLIENT_ID} ({@code none}).
  * Any other {@code client_id} resolves to {@code null} (unknown client). Resolution ignores
  * the realm beyond requiring it (a single test realm is used).
  */
@@ -49,6 +54,11 @@ public class FakeClientRepository implements ClientRepositoryPort {
     public static final String PUBLIC_CLIENT_ID = "public-spa";
     public static final String CONFIDENTIAL_CLIENT_ID = "confidential-web";
     public static final String NO_CODE_CLIENT_ID = "no-code-client";
+    /** A secret confidential client registered {@code dpop}, for the code and client_credentials grants. */
+    public static final String CONFIDENTIAL_DPOP_CLIENT_ID = "confidential-dpop";
+    /** A secret confidential client registered {@code none}, for the code and client_credentials grants. */
+    public static final String CONFIDENTIAL_UNBOUND_CLIENT_ID = "confidential-unbound";
+
     /** A public client additionally permitted the refresh-token grant (for the refresh flow). */
     public static final String REFRESH_CLIENT_ID = "refresh-spa";
 
@@ -133,9 +143,11 @@ public class FakeClientRepository implements ClientRepositoryPort {
                     CONFIDENTIAL_IDENTITY, realm, CODE_GRANT, ClientAuthMethod.CLIENT_SECRET_POST, REDIRECTS,
                     Set.of(), Set.of(), List.of(), Set.of(), null, USER_SCOPES, USER_AUDIENCES,
                     // The resource it is (ADR-IAM-009 D3): it introspects tokens issued for USER_API.
-                    USER_API);
-            case NO_CODE_CLIENT_ID -> new ConfidentialClient(
-                    NO_CODE_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS, ClientAuthMethod.CLIENT_SECRET_POST, REDIRECTS);
+                    USER_API, SenderConstraint.MTLS);
+            case CONFIDENTIAL_DPOP_CLIENT_ID -> secretClient(realm, SenderConstraint.DPOP);
+            case CONFIDENTIAL_UNBOUND_CLIENT_ID -> secretClient(realm, SenderConstraint.NONE);
+            case NO_CODE_CLIENT_ID -> mtls(new ConfidentialClient(
+                    NO_CODE_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS, ClientAuthMethod.CLIENT_SECRET_POST, REDIRECTS));
             case REFRESH_CLIENT_ID -> new PublicClient(
                     REFRESH_IDENTITY, realm, CODE_AND_REFRESH, REDIRECTS, POST_LOGOUT_REDIRECTS, null, USER_SCOPES,
                     USER_AUDIENCES);
@@ -145,12 +157,12 @@ public class FakeClientRepository implements ClientRepositoryPort {
                     TWO_RESOURCE_IDENTITY, realm, CODE_AND_REFRESH, REDIRECTS, POST_LOGOUT_REDIRECTS, null,
                     USER_SCOPES, Set.of(API_A, API_B));
             case MACHINE_CLIENT_ID -> MACHINE_TENANT.equals(realm.tenant().value().toString())
-                    ? new ConfidentialClient(MACHINE_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,
-                            ClientAuthMethod.CLIENT_SECRET_BASIC, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES)
+                    ? mtls(new ConfidentialClient(MACHINE_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,
+                            ClientAuthMethod.CLIENT_SECRET_BASIC, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES))
                     : null;
             case KEYED_CLIENT_ID -> MACHINE_TENANT.equals(realm.tenant().value().toString())
-                    ? new ConfidentialClient(KEYED_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,
-                            ClientAuthMethod.PRIVATE_KEY_JWT, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES)
+                    ? mtls(new ConfidentialClient(KEYED_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,
+                            ClientAuthMethod.PRIVATE_KEY_JWT, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES))
                     : null;
             case BASIC_ONLY_CLIENT_ID -> byMethod(realm, ClientAuthMethod.CLIENT_SECRET_BASIC);
             case POST_ONLY_CLIENT_ID -> byMethod(realm, ClientAuthMethod.CLIENT_SECRET_POST);
@@ -167,7 +179,21 @@ public class FakeClientRepository implements ClientRepositoryPort {
     private static Client byMethod(RealmKey realm, ClientAuthMethod method) {
         return new ConfidentialClient(CONFIDENTIAL_IDENTITY, realm,
                 Set.of(new AuthorizationCode(), new ClientCredentials(), new RefreshToken()), method, REDIRECTS,
-                MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES, Set.of(), null, USER_SCOPES, USER_AUDIENCES, USER_API);
+                MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES, Set.of(), null, USER_SCOPES, USER_AUDIENCES, USER_API,
+                SenderConstraint.MTLS);
+    }
+
+    private static Client secretClient(RealmKey realm, SenderConstraint mode) {
+        return new ConfidentialClient(CONFIDENTIAL_IDENTITY, realm,
+                Set.of(new AuthorizationCode(), new ClientCredentials()), ClientAuthMethod.CLIENT_SECRET_POST, REDIRECTS,
+                MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES, Set.of(), null, USER_SCOPES, USER_AUDIENCES, null, mode);
+    }
+
+    /** The same registration on {@code mtls}. */
+    private static ConfidentialClient mtls(ConfidentialClient c) {
+        return new ConfidentialClient(c.id(), c.realm(), c.allowedGrants(), c.authMethod(), c.redirectUris(),
+                c.allowedScopes(), c.audiences(), c.roles(), c.postLogoutRedirectUris(), c.signInTheme(), c.userScopes(),
+                c.userAudiences(), c.resourceIdentifier(), SenderConstraint.MTLS);
     }
 
     private static Client themed(RealmKey realm, String theme) {
@@ -179,8 +205,8 @@ public class FakeClientRepository implements ClientRepositoryPort {
     private static Client workload(RealmKey realm, String clientId) {
         FakeWorkloads.Workload workload = FakeWorkloads.byClientId(clientId);
         return workload != null && MACHINE_TENANT.equals(realm.tenant().value().toString())
-                ? new ConfidentialClient(workload.id(), realm, ONLY_CLIENT_CREDENTIALS, ClientAuthMethod.WORKLOAD_IDENTITY,
-                        Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES)
+                ? mtls(new ConfidentialClient(workload.id(), realm, ONLY_CLIENT_CREDENTIALS,
+                        ClientAuthMethod.WORKLOAD_IDENTITY, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES))
                 : null;
     }
 }
