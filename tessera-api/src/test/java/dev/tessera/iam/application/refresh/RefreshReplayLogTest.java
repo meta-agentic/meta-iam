@@ -11,6 +11,7 @@ import dev.tessera.iam.application.port.out.RefreshTokenStorePort;
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ClientId;
 import dev.tessera.iam.domain.client.ConfidentialClient;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.client.grant.RefreshToken;
 import dev.tessera.iam.domain.refresh.FamilyId;
@@ -96,7 +97,7 @@ class RefreshReplayLogTest {
                 (realm, clientId) -> Uni.createFrom().item(new ConfidentialClient(CLIENT_ID, realm,
                         Set.of(new AuthorizationCode(), new RefreshToken()),
                         ClientAuthMethod.CLIENT_SECRET_POST, Set.of("https://c/cb"), Set.of(), Set.of(), List.of(),
-                        Set.of(), null, Set.of(), Set.of(API))),
+                        Set.of(), null, Set.of(), Set.of(API), null, SenderConstraint.DPOP)),
                 (realm, clientId, presented) -> Uni.createFrom().item(Boolean.TRUE),
                 (realm, typ, claims) -> Uni.createFrom().item("signed.jwt"),
                 new OpaqueIdentifierPort() {

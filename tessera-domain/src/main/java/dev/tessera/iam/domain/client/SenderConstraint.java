@@ -36,21 +36,6 @@ public enum SenderConstraint {
     }
 
     /**
-     * The mode a client gets when nobody chose another: {@link #MTLS} for a client that
-     * authenticates by mTLS, the only mode it may hold, and {@link #DPOP} for every other, the
-     * strictest mode usable on every deployment (ADR-IAM-009 D1 and D4).
-     *
-     * @param authMethod how the client authenticates (never {@code null})
-     * @return the default mode
-     */
-    public static SenderConstraint defaultFor(ClientAuthMethod authMethod) {
-        if (authMethod == null) {
-            throw new IllegalArgumentException("authMethod must not be null");
-        }
-        return authMethod == ClientAuthMethod.MTLS ? MTLS : DPOP;
-    }
-
-    /**
      * Whether a confidential client authenticating by {@code authMethod} may hold this mode.
      *
      * @param authMethod how the client authenticates (never {@code null})

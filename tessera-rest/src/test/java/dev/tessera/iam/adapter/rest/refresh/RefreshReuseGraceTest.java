@@ -17,6 +17,7 @@ import dev.tessera.iam.domain.client.Client;
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ClientId;
 import dev.tessera.iam.domain.client.ConfidentialClient;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.client.PublicClient;
 import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.client.grant.GrantType;
@@ -74,7 +75,7 @@ class RefreshReuseGraceTest {
             CLIENT_WIRE.equals(clientId)
                     ? new ConfidentialClient(CLIENT_ID, realm, CODE_AND_REFRESH,
                             ClientAuthMethod.CLIENT_SECRET_POST, Set.of("https://c/cb"), Set.of(), Set.of(), List.of(),
-                            Set.of(), null, Set.of(), Set.of(API))
+                            Set.of(), null, Set.of(), Set.of(API), null, SenderConstraint.DPOP)
                     : PUBLIC_WIRE.equals(clientId)
                             ? new PublicClient(PUBLIC_ID, realm, CODE_AND_REFRESH, Set.of("https://c/cb"), Set.of(),
                                     null, Set.of(), Set.of(API))

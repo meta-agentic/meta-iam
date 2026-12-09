@@ -79,15 +79,6 @@ class SenderConstraintTest {
         return pairings().filter(p -> !p.permitted());
     }
 
-    @ParameterizedTest
-    @EnumSource(ClientAuthMethod.class)
-    @DisplayName("the default is mtls for an mTLS client and dpop for every other, and is permitted")
-    void defaultIsPermitted(ClientAuthMethod method) {
-        SenderConstraint mode = SenderConstraint.defaultFor(method);
-        assertThat(mode).isEqualTo(method == ClientAuthMethod.MTLS ? SenderConstraint.MTLS : SenderConstraint.DPOP);
-        assertThat(confidential(method, mode).senderConstraint()).isEqualTo(mode);
-    }
-
     @Test
     @DisplayName("a confidential client without a mode is refused")
     void confidentialClientRequiresAMode() {

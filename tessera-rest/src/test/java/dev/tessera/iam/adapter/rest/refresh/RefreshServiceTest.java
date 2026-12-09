@@ -17,6 +17,7 @@ import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ClientId;
 import dev.tessera.iam.domain.client.ClientSecretPresentation;
 import dev.tessera.iam.domain.client.ConfidentialClient;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.client.grant.GrantType;
 import dev.tessera.iam.domain.client.grant.RefreshToken;
@@ -69,7 +70,8 @@ class RefreshServiceTest {
             CONF_WIRE.equals(clientId)
                     ? new ConfidentialClient(CONF_ID, realm, CODE_AND_REFRESH,
                             registeredMethod, Set.of("https://c/cb"), Set.of(), Set.of(), List.of(), Set.of(), null,
-                            Set.of(), Set.of(API))
+                            Set.of(), Set.of(API), null,
+                            registeredMethod == ClientAuthMethod.MTLS ? SenderConstraint.MTLS : SenderConstraint.DPOP)
                     : (Client) null);
 
     private final ClientSecretVerifierPort verifier =

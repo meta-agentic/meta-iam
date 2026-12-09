@@ -39,10 +39,11 @@ class SenderBindingTest {
     private static final Deployment BELIEVED = new Deployment(true, false);
     private static final Deployment NOT_BELIEVED = new Deployment(false, false);
     private static final Deployment UNBOUND_ALLOWED = new Deployment(false, true);
+    private static final Deployment BOTH = new Deployment(true, true);
 
     private static final Presented PROOF = new Presented(true, null);
     private static final Presented CERT = new Presented(false, THUMB);
-    private static final Presented BOTH = new Presented(true, THUMB);
+    private static final Presented PROOF_AND_CERT = new Presented(true, THUMB);
     private static final Presented NOTHING = new Presented(false, null);
 
     private static final Decision PROVE = new Decision.ProveDpop();
@@ -80,7 +81,7 @@ class SenderBindingTest {
                 new Case("3 key mtls fapi2: certificate binds", FAPI2,
                         confidential(ClientAuthMethod.PRIVATE_KEY_JWT, SenderConstraint.MTLS), BELIEVED, CERT, BIND),
                 new Case("3 key mtls: a proof is ignored", STANDARD,
-                        confidential(ClientAuthMethod.PRIVATE_KEY_JWT, SenderConstraint.MTLS), BELIEVED, BOTH, BIND),
+                        confidential(ClientAuthMethod.PRIVATE_KEY_JWT, SenderConstraint.MTLS), BELIEVED, PROOF_AND_CERT, BIND),
                 new Case("3 key mtls: no certificate", STANDARD,
                         confidential(ClientAuthMethod.PRIVATE_KEY_JWT, SenderConstraint.MTLS), BELIEVED, PROOF,
                         refused(Refusal.MISSING_CERTIFICATE)),
@@ -123,7 +124,34 @@ class SenderBindingTest {
                         confidential(ClientAuthMethod.WORKLOAD_IDENTITY, SenderConstraint.DPOP), NOT_BELIEVED, PROOF,
                         PROVE),
                 new Case("7 workload mtls: certificate binds", FAPI2,
-                        confidential(ClientAuthMethod.WORKLOAD_IDENTITY, SenderConstraint.MTLS), BELIEVED, CERT, BIND));
+                        confidential(ClientAuthMethod.WORKLOAD_IDENTITY, SenderConstraint.MTLS), BELIEVED, CERT, BIND),
+                new Case("7 workload dpop: no proof", STANDARD,
+                        confidential(ClientAuthMethod.WORKLOAD_IDENTITY, SenderConstraint.DPOP), NOT_BELIEVED, NOTHING,
+                        refused(Refusal.MISSING_DPOP_PROOF)),
+                // The most permissive deployment, certificates believed and unbound clients allowed: the
+                // client's mode still decides, and nothing the request presents selects another.
+                new Case("permissive 1 public: a believed certificate does not replace the proof", STANDARD,
+                        publicClient(), BOTH, CERT, refused(Refusal.MISSING_DPOP_PROOF)),
+                new Case("permissive 2 key dpop: no proof is not unbound", STANDARD,
+                        confidential(ClientAuthMethod.PRIVATE_KEY_JWT, SenderConstraint.DPOP), BOTH, NOTHING,
+                        refused(Refusal.MISSING_DPOP_PROOF)),
+                new Case("permissive 4 secret dpop: a believed certificate does not replace the proof", STANDARD,
+                        confidential(ClientAuthMethod.CLIENT_SECRET_POST, SenderConstraint.DPOP), BOTH, CERT,
+                        refused(Refusal.MISSING_DPOP_PROOF)),
+                new Case("permissive 4 secret mtls: no certificate is not unbound", STANDARD,
+                        confidential(ClientAuthMethod.CLIENT_SECRET_BASIC, SenderConstraint.MTLS), BOTH, NOTHING,
+                        refused(Refusal.MISSING_CERTIFICATE)),
+                new Case("permissive 5 secret none: a believed certificate binds nothing", STANDARD,
+                        confidential(ClientAuthMethod.CLIENT_SECRET_BASIC, SenderConstraint.NONE), BOTH, PROOF_AND_CERT,
+                        UNBOUND),
+                new Case("permissive 5 none under fapi2", FAPI2,
+                        confidential(ClientAuthMethod.CLIENT_SECRET_POST, SenderConstraint.NONE), BOTH, NOTHING,
+                        refused(Refusal.UNBOUND_NOT_ALLOWED)),
+                new Case("permissive 6 mtls client: certificate binds", STANDARD,
+                        confidential(ClientAuthMethod.MTLS, SenderConstraint.MTLS), BOTH, PROOF_AND_CERT, BIND),
+                new Case("permissive 7 workload dpop: a believed certificate does not replace the proof", STANDARD,
+                        confidential(ClientAuthMethod.WORKLOAD_IDENTITY, SenderConstraint.DPOP), BOTH, CERT,
+                        refused(Refusal.MISSING_DPOP_PROOF)));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -135,9 +163,15 @@ class SenderBindingTest {
     }
 
     @Test
-    @DisplayName("the table covers every mode, every profile and every refusal decided here")
+    @DisplayName("the table covers every mode, profile, authentication method, deployment and refusal decided here")
     void tableCoversEveryValue() {
         List<Case> cases = table().toList();
+        assertThat(cases.stream().map(Case::client).filter(ConfidentialClient.class::isInstance)
+                .map(c -> ((ConfidentialClient) c).authMethod()).collect(Collectors.toSet()))
+                .containsExactlyInAnyOrder(ClientAuthMethod.values());
+        assertThat(cases.stream().map(Case::client).anyMatch(PublicClient.class::isInstance)).isTrue();
+        assertThat(cases.stream().map(Case::deployment).collect(Collectors.toSet()))
+                .containsExactlyInAnyOrder(NOT_BELIEVED, BELIEVED, UNBOUND_ALLOWED, BOTH);
         assertThat(cases.stream().map(c -> c.client().senderConstraint()).collect(Collectors.toSet()))
                 .containsExactlyInAnyOrder(SenderConstraint.values());
         assertThat(cases.stream().map(Case::profile).collect(Collectors.toSet()))

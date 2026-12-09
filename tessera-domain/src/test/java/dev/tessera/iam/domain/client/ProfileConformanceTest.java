@@ -22,7 +22,7 @@ class ProfileConformanceTest {
     private static final RealmKey REALM = new RealmKey(TenantId.generate(), new BaselineId(new UUID(0L, 0L)));
 
     private static ConfidentialClient confidential(ClientAuthMethod method) {
-        return new ConfidentialClient(new ClientId(UUID.randomUUID()), REALM, Set.of(new ClientCredentials()),
+        return ConfidentialClients.of(new ClientId(UUID.randomUUID()), REALM, Set.of(new ClientCredentials()),
                 method, Set.of(), Set.of(), Set.of(), List.of(), Set.of(), null);
     }
 

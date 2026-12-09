@@ -16,6 +16,7 @@ import dev.tessera.iam.domain.client.Client;
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ClientId;
 import dev.tessera.iam.domain.client.ConfidentialClient;
+import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.client.PublicClient;
 import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.refresh.FamilyId;
@@ -54,7 +55,8 @@ class UniformClientAuthenticationTest {
 
     private final Map<String, Client> registry = Map.of(
             "resource-server", new ConfidentialClient(RESOURCE_SERVER, REALM, Set.of(new AuthorizationCode()),
-                    ClientAuthMethod.CLIENT_SECRET_POST, Set.of()),
+                    ClientAuthMethod.CLIENT_SECRET_POST, Set.of(), Set.of(), Set.of(), List.of(), Set.of(), null,
+                    Set.of(), Set.of(), null, SenderConstraint.DPOP),
             "spa", new PublicClient(new ClientId(UUID.randomUUID()), REALM, Set.of(new AuthorizationCode()),
                     Set.of()));
 
