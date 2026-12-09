@@ -209,6 +209,10 @@ An authorization code or a pending sign-in in flight that lacks the new fields, 
 2. The durable record is the history table, because `TenantAuditLog` has only an in-memory repository (ADR-IAM-010 D8).
 3. A multi-tenant deployment gets this writer even though first-boot provisioning refuses to run there.
 4. A registrant raising its own client (ADR-IAM-007 rule 2) waits for a registration surface.
+5. Moving `grants_valid_after` earlier, or clearing it, makes every family it refused usable again, a stolen one included, because the refusal burns nothing (D2 step 3). The writer logs that at warning level, and an operator who revoked a client after a theft raises the time instead. Refresh introspection reports such a family inactive, as refresh refuses it (RFC 7662 §2.2).
+6. The same revision with different content fails startup, so two files cannot alternate under one number; the same content is applied again, so a client created later still receives its values.
+
+**Built, and deferred (2026-12-09).** The writer updates the existing clients of the declaration and never creates one, so "Creating a client" above is deferred to the item that builds it; the declared client that does not exist is a warning. The refusal of `none` for an agent or exchange client is deferred until the exchange grant exists, because no such client can be stored yet; that change adds it at write and at use. Raising a tenant's profile does not yet re-check the modes of its stored clients, which is latent while `fapi2` is refused as not available, and `none` is refused at use under `fapi2` in any case; the change that makes `fapi2` available adds the check.
 
 **Why not extend first-boot provisioning.** It deliberately never overwrites a row (`pers/bootstrap/FirstBootProvisioner.java`), and it runs only with a fixed tenant. Why not the provisioning API: it has to decide what a tenant is first, and the fixes here should not wait for that.
 

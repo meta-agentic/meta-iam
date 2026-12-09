@@ -94,6 +94,12 @@ class SecurityDeclarationTest {
                 Arguments.of("no revision", "{}"),
                 Arguments.of("a fractional revision", "{\"revision\": 1.5}"),
                 Arguments.of("a negative revision", "{\"revision\": -1}"),
+                Arguments.of("a revision beyond a long", "{\"revision\": 9223372036854775808}"),
+                Arguments.of("a repeated key", "{\"revision\": 1, \"revision\": 2}"),
+                Arguments.of("a repeated key inside a client", "{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT
+                        + "\", \"client_id\": \"web\", \"sender_constraint\": \"none\","
+                        + " \"sender_constraint\": \"dpop\"}]}"),
+                Arguments.of("trailing content", "{\"revision\": 1} {\"revision\": 2}"),
                 Arguments.of("an unknown root field", "{\"revision\": 1, \"clientz\": []}"),
                 Arguments.of("an unknown client field",
                         "{\"revision\": 1, \"clients\": [{" + client + ", \"sender_constrain\": \"dpop\"}]}"),
@@ -146,13 +152,29 @@ class SecurityDeclarationTest {
     @DisplayName("an unreadable file fails startup, naming the file")
     void unreadableFileFails() {
         assertThatThrownBy(() -> TenantRegistration.readDeclaration(
-                Optional.of("/nonexistent/declaration.json"), Optional.empty()))
+                Optional.of("/nonexistent/declaration.json"), Optional.empty(), 1024))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("/nonexistent/declaration.json");
+    }
+
+    @Test
+    @DisplayName("a file larger than the cap fails startup")
+    void oversizedFileFails() throws java.io.IOException {
+        java.nio.file.Path file = java.nio.file.Files.createTempFile("declaration", ".json");
+        try {
+            java.nio.file.Files.writeString(file, "{\"revision\": 1}");
+            assertThatThrownBy(() -> TenantRegistration.readDeclaration(
+                    Optional.of(file.toString()), Optional.empty(), 5))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("declaration-max-bytes");
+            assertThat(TenantRegistration.readDeclaration(Optional.of(file.toString()), Optional.empty(), 1024))
+                    .isPresent();
+        } finally {
+            java.nio.file.Files.delete(file);
+        }
     }
 
     @Test
     @DisplayName("no file named is no declaration")
     void noFile() {
-        assertThat(TenantRegistration.readDeclaration(Optional.of("  "), Optional.empty())).isEmpty();
+        assertThat(TenantRegistration.readDeclaration(Optional.of("  "), Optional.empty(), 1024)).isEmpty();
     }
 }

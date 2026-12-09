@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclaration.ClientEntry;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclaration.Stated;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclaration.TenantEntry;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Applied;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Event;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Plan;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Policy;
@@ -17,7 +18,6 @@ import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
@@ -34,6 +34,7 @@ class SecurityDeclarationPlannerTest {
     private static final String ISSUER = "https://issuer.example";
     private static final Instant T = Instant.parse("2026-12-09T08:00:00Z");
 
+    private static final Applied NONE_APPLIED = new Applied(0, null);
     private static final Policy DEFAULT = new Policy(SecurityProfile.STANDARD, false, false, ISSUER);
     private static final Policy UNBOUND_ALLOWED = new Policy(SecurityProfile.STANDARD, true, false, ISSUER);
     private static final Policy CERTIFICATES = new Policy(SecurityProfile.STANDARD, false, true, ISSUER);
@@ -43,7 +44,7 @@ class SecurityDeclarationPlannerTest {
             "https://me", T);
 
     /** A store with one tenant, one client and an optional applied revision. */
-    private record Fake(OptionalLong revision, Optional<SecurityProfile> tenant, Optional<StoredClient> client)
+    private record Fake(Applied applied, Optional<SecurityProfile> tenant, Optional<StoredClient> client)
             implements Store {
 
         @Override
@@ -58,7 +59,7 @@ class SecurityDeclarationPlannerTest {
     }
 
     private static Fake storing(StoredClient client) {
-        return new Fake(OptionalLong.empty(), Optional.of(SecurityProfile.STANDARD), Optional.of(client));
+        return new Fake(NONE_APPLIED, Optional.of(SecurityProfile.STANDARD), Optional.of(client));
     }
 
     private static final Stated<SenderConstraint> NO_MODE = Stated.absent();
@@ -90,7 +91,7 @@ class SecurityDeclarationPlannerTest {
     @Test
     @DisplayName("a revision lower than the applied one writes nothing and warns")
     void lowerRevisionWritesNothing() {
-        Store applied = new Fake(OptionalLong.of(6), Optional.of(SecurityProfile.STANDARD), Optional.of(CONFIDENTIAL));
+        Store applied = new Fake(new Applied(6, null), Optional.of(SecurityProfile.STANDARD), Optional.of(CONFIDENTIAL));
         Plan plan = plan(declaring(modeOnly(SenderConstraint.MTLS)), CERTIFICATES, applied);
         assertThat(plan.appliesNothing()).isTrue();
         assertThat(plan.clients()).isEmpty();
@@ -101,15 +102,42 @@ class SecurityDeclarationPlannerTest {
     @Test
     @DisplayName("the same revision is applied again, so a client created later gets its values")
     void sameRevisionIsApplied() {
-        Store applied = new Fake(OptionalLong.of(5), Optional.of(SecurityProfile.STANDARD), Optional.of(CONFIDENTIAL));
+        Store applied = new Fake(new Applied(5, null), Optional.of(SecurityProfile.STANDARD), Optional.of(CONFIDENTIAL));
         assertThat(plan(declaring(modeOnly(SenderConstraint.MTLS)), CERTIFICATES, applied).revision())
                 .hasValue(5);
     }
 
     @Test
+    @DisplayName("the same revision with the same content is applied again")
+    void sameRevisionSameContentIsApplied() {
+        SecurityDeclaration declaration = declaring(modeOnly(SenderConstraint.MTLS));
+        Store applied = new Fake(new Applied(5, declaration.digest()), Optional.of(SecurityProfile.STANDARD),
+                Optional.of(CONFIDENTIAL));
+        assertThat(plan(declaration, CERTIFICATES, applied).revision()).hasValue(5);
+    }
+
+    @Test
+    @DisplayName("the same revision with different content fails startup")
+    void sameRevisionOtherContentFails() {
+        Store applied = new Fake(new Applied(5, "digest-of-something-else"), Optional.of(SecurityProfile.STANDARD),
+                Optional.of(CONFIDENTIAL));
+        assertThatThrownBy(() -> plan(declaring(modeOnly(SenderConstraint.MTLS)), CERTIFICATES, applied))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("different content");
+    }
+
+    @Test
+    @DisplayName("the digest does not depend on how the file was formatted")
+    void digestIgnoresFormatting() {
+        String compact = "{\"revision\":1,\"tenants\":[{\"tenant\":\"" + TENANT + "\",\"profile\":\"standard\"}]}";
+        String spaced = "{ \"revision\": 1,\n \"tenants\": [ { \"profile\": \"standard\", \"tenant\": \"" + TENANT + "\" } ] }";
+        assertThat(SecurityDeclaration.parse(compact, Optional.empty()).digest())
+                .isEqualTo(SecurityDeclaration.parse(spaced, Optional.empty()).digest());
+    }
+
+    @Test
     @DisplayName("a higher revision is applied and becomes the stored one")
     void higherRevisionIsApplied() {
-        Store applied = new Fake(OptionalLong.of(4), Optional.of(SecurityProfile.STANDARD), Optional.of(CONFIDENTIAL));
+        Store applied = new Fake(new Applied(4, null), Optional.of(SecurityProfile.STANDARD), Optional.of(CONFIDENTIAL));
         assertThat(plan(declaring(), DEFAULT, applied).revision()).hasValue(5);
     }
 
@@ -123,7 +151,7 @@ class SecurityDeclarationPlannerTest {
     @DisplayName("a declared tenant that is not registered is inserted at its declared profile")
     void unregisteredTenantIsInserted() {
         Plan plan = plan(tenant(SecurityProfile.STANDARD), DEFAULT,
-                new Fake(OptionalLong.empty(), Optional.empty(), Optional.empty()));
+                new Fake(NONE_APPLIED, Optional.empty(), Optional.empty()));
         assertThat(plan.tenants()).singleElement().satisfies(change -> assertThat(change.insert()).isTrue());
     }
 
@@ -152,7 +180,7 @@ class SecurityDeclarationPlannerTest {
     @Test
     @DisplayName("lowering a stored profile writes its event at warning level")
     void loweringWarns() {
-        Store onFapi2 = new Fake(OptionalLong.empty(), Optional.of(SecurityProfile.FAPI2), Optional.empty());
+        Store onFapi2 = new Fake(NONE_APPLIED, Optional.of(SecurityProfile.FAPI2), Optional.empty());
         Plan plan = plan(tenant(SecurityProfile.STANDARD), DEFAULT, onFapi2);
         assertThat(plan.tenants()).hasSize(1);
         assertThat(warns(plan, "lowered fapi2 -> standard")).isTrue();
@@ -164,7 +192,7 @@ class SecurityDeclarationPlannerTest {
     @DisplayName("a declared client that does not exist writes nothing and warns")
     void missingClientWritesNothing() {
         Plan plan = plan(declaring(modeOnly(SenderConstraint.DPOP)), DEFAULT,
-                new Fake(OptionalLong.empty(), Optional.of(SecurityProfile.STANDARD), Optional.empty()));
+                new Fake(NONE_APPLIED, Optional.of(SecurityProfile.STANDARD), Optional.empty()));
         assertThat(plan.clients()).isEmpty();
         assertThat(warns(plan, "nothing set")).isTrue();
     }
@@ -172,7 +200,7 @@ class SecurityDeclarationPlannerTest {
     @Test
     @DisplayName("a bad audience fails startup even for a client that does not exist yet")
     void badAudienceFailsForAMissingClient() {
-        Store none = new Fake(OptionalLong.empty(), Optional.of(SecurityProfile.STANDARD), Optional.empty());
+        Store none = new Fake(NONE_APPLIED, Optional.of(SecurityProfile.STANDARD), Optional.empty());
         assertThatThrownBy(() -> plan(declaring(audiences("relative")), DEFAULT, none))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("user_audiences");
     }
@@ -232,7 +260,7 @@ class SecurityDeclarationPlannerTest {
     @Test
     @DisplayName("none is refused for a tenant on fapi2")
     void noneUnderFapi2Fails() {
-        Store onFapi2 = new Fake(OptionalLong.empty(), Optional.of(SecurityProfile.FAPI2), Optional.of(CONFIDENTIAL));
+        Store onFapi2 = new Fake(NONE_APPLIED, Optional.of(SecurityProfile.FAPI2), Optional.of(CONFIDENTIAL));
         assertThatThrownBy(() -> plan(declaring(modeOnly(SenderConstraint.NONE)), UNBOUND_ALLOWED, onFapi2))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("fapi2");
     }
@@ -343,6 +371,27 @@ class SecurityDeclarationPlannerTest {
     }
 
     @Test
+    @DisplayName("moving grants_valid_after earlier says the families it refused become usable again")
+    void movingEarlierRevivesFamilies() {
+        ClientEntry earlier = entry(NO_MODE, Stated.absent(), Stated.absent(), Stated.of(T.minusSeconds(60)));
+        assertThat(warns(plan(declaring(earlier), DEFAULT, storing(CONFIDENTIAL)), "become usable again")).isTrue();
+    }
+
+    @Test
+    @DisplayName("clearing grants_valid_after says the families it refused become usable again")
+    void clearingRevivesFamilies() {
+        ClientEntry cleared = entry(NO_MODE, Stated.absent(), Stated.absent(), Stated.of(null));
+        assertThat(warns(plan(declaring(cleared), DEFAULT, storing(CONFIDENTIAL)), "become usable again")).isTrue();
+    }
+
+    @Test
+    @DisplayName("moving grants_valid_after later does not claim to revive families")
+    void movingLaterDoesNotRevive() {
+        ClientEntry later = entry(NO_MODE, Stated.absent(), Stated.absent(), Stated.of(T.plusSeconds(60)));
+        assertThat(warns(plan(declaring(later), DEFAULT, storing(CONFIDENTIAL)), "become usable again")).isFalse();
+    }
+
+    @Test
     @DisplayName("a grants_valid_after equal to the stored one writes nothing")
     void sameGrantsValidAfterWritesNothing() {
         ClientEntry same = entry(NO_MODE, Stated.absent(), Stated.absent(), Stated.of(T));
@@ -368,5 +417,70 @@ class SecurityDeclarationPlannerTest {
                     assertThat(change.senderConstraint().stated()).isFalse();
                     assertThat(change.userAudiences().stated()).isTrue();
                 });
+    }
+
+    // ---------------------------------------------------------------- completeness guard
+
+    /** The kinds of stored client a mode may be declared for: public, and each authentication method. */
+    private static Stream<StoredClient> everyKindOfClient() {
+        return Stream.concat(
+                Stream.of(new StoredClient(true, null, SenderConstraint.DPOP, List.of(), null, null)),
+                java.util.Arrays.stream(ClientAuthMethod.values()).map(method -> new StoredClient(
+                        false, method, SenderConstraint.DPOP, List.of(), null, null)));
+    }
+
+    /**
+     * Whether the rules refuse {@code mode} for the client, written out separately from the planner.
+     * The switches have no default branch, so a new mode or method does not compile until it is
+     * classified here, and the test below then holds the planner to it.
+     */
+    private static boolean refusedByTheRules(SenderConstraint mode, StoredClient client, Policy policy) {
+        boolean wrongForTheClient = client.publicClient()
+                ? mode != SenderConstraint.DPOP
+                : switch (client.authMethod()) {
+                    case MTLS -> mode != SenderConstraint.MTLS;
+                    case WORKLOAD_IDENTITY -> mode == SenderConstraint.NONE;
+                    case PRIVATE_KEY_JWT, CLIENT_SECRET_BASIC, CLIENT_SECRET_POST -> false;
+                };
+        boolean wrongForTheDeployment = switch (mode) {
+            case DPOP -> false;
+            case MTLS -> !policy.certificatesBelieved();
+            case NONE -> !policy.allowUnboundClients();
+        };
+        return wrongForTheClient || wrongForTheDeployment;
+    }
+
+    @Test
+    @DisplayName("every mode, kind of client and deployment setting is classified, and the planner agrees")
+    void everyCombinationIsClassified() {
+        List<String> disagreements = new java.util.ArrayList<>();
+        int combinations = 0;
+        for (SenderConstraint mode : SenderConstraint.values()) {
+            for (StoredClient client : (Iterable<StoredClient>) everyKindOfClient()::iterator) {
+                for (boolean certificates : new boolean[] {false, true}) {
+                    for (boolean unbound : new boolean[] {false, true}) {
+                        Policy policy = new Policy(SecurityProfile.STANDARD, unbound, certificates, ISSUER);
+                        // The stored mode differs from the declared one, so the declaration always plans a change.
+                        StoredClient stored = new StoredClient(client.publicClient(), client.authMethod(),
+                                mode == SenderConstraint.DPOP ? SenderConstraint.NONE : SenderConstraint.DPOP,
+                                List.of(), null, null);
+                        boolean planned;
+                        try {
+                            planned = !plan(declaring(modeOnly(mode)), policy, storing(stored)).clients().isEmpty();
+                        } catch (IllegalStateException refused) {
+                            planned = false;
+                        }
+                        combinations++;
+                        if (planned == refusedByTheRules(mode, client, policy)) {
+                            disagreements.add(mode + " / " + (client.publicClient() ? "public" : client.authMethod())
+                                    + " / certificates=" + certificates + " / unbound=" + unbound);
+                        }
+                    }
+                }
+            }
+        }
+        assertThat(combinations).isEqualTo(SenderConstraint.values().length
+                * (ClientAuthMethod.values().length + 1) * 4);
+        assertThat(disagreements).isEmpty();
     }
 }

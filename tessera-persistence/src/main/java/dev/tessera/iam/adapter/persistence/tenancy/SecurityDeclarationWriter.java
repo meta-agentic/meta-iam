@@ -1,5 +1,6 @@
 package dev.tessera.iam.adapter.persistence.tenancy;
 
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Applied;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.ClientChange;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Plan;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Policy;
@@ -18,7 +19,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.UUID;
 import org.jboss.logging.Logger;
 
@@ -66,7 +66,7 @@ final class SecurityDeclarationWriter {
             for (ClientChange change : plan.clients()) {
                 writeClient(connection, change);
             }
-            writeRevision(connection, plan.revision().getAsLong());
+            writeRevision(connection, plan.revision().getAsLong(), plan.digest());
             return plan;
         } catch (SQLException e) {
             throw new IllegalStateException("security declaration: writing it failed", e);
@@ -124,12 +124,16 @@ final class SecurityDeclarationWriter {
         }
     }
 
-    private static void writeRevision(Connection connection, long revision) throws SQLException {
+    private static void writeRevision(Connection connection, long revision, String digest) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "INSERT INTO security_declaration_state (revision) VALUES (?)"
-                        + " ON CONFLICT (singleton) DO UPDATE SET revision = EXCLUDED.revision, applied_at = now()")) {
+                "UPDATE security_declaration_state SET revision = ?, digest = ?, applied_at = now()"
+                        + " WHERE singleton AND revision <= ?")) {
             statement.setLong(1, revision);
-            statement.executeUpdate();
+            statement.setString(2, digest);
+            statement.setLong(3, revision);
+            if (statement.executeUpdate() != 1) {
+                throw new IllegalStateException("security declaration: the applied revision moved under this step");
+            }
         }
     }
 
@@ -150,10 +154,13 @@ final class SecurityDeclarationWriter {
             this.connection = connection;
         }
 
+        /** Locks the seeded row, so two instances applying a declaration at once take turns. */
         @Override
-        public OptionalLong revision() {
-            return query("SELECT revision FROM security_declaration_state FOR UPDATE", List.of(),
-                    row -> row.getLong(1)).map(OptionalLong::of).orElse(OptionalLong.empty());
+        public Applied applied() {
+            return query("SELECT revision, digest FROM security_declaration_state WHERE singleton FOR UPDATE",
+                    List.of(), row -> new Applied(row.getLong(1), row.getString(2)))
+                    .orElseThrow(() -> new IllegalStateException(
+                            "security declaration: the applied-revision row is missing (V21 seeds it)"));
         }
 
         @Override

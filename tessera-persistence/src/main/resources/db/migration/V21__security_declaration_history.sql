@@ -8,22 +8,30 @@ ALTER TABLE oauth_client ADD COLUMN grants_valid_after TIMESTAMPTZ;
 COMMENT ON COLUMN oauth_client.grants_valid_after IS
     'A refresh family created before this time is refused at refresh; NULL for none (ADR-IAM-009 D5).';
 
--- The highest declaration revision applied, one row. A startup that declares a lower revision
--- writes nothing, so a replica restarting on old configuration cannot undo a newer declaration.
+-- The highest declaration revision applied and a digest of the content applied under it, one row.
+-- A startup that declares a lower revision writes nothing, so a replica restarting on old
+-- configuration cannot undo a newer declaration, and the same revision with different content is
+-- refused, so two files cannot alternate under one number. The row is seeded here (revision 0, no
+-- digest: nothing applied yet) so the writer's SELECT ... FOR UPDATE always locks something and two
+-- instances starting together apply one after the other, never both against "no revision".
 CREATE TABLE security_declaration_state (
     singleton  BOOLEAN      NOT NULL DEFAULT TRUE,
     revision   BIGINT       NOT NULL,
+    digest     TEXT,
     applied_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
     CONSTRAINT pk_security_declaration_state PRIMARY KEY (singleton),
     CONSTRAINT ck_security_declaration_state_singleton CHECK (singleton),
     CONSTRAINT ck_security_declaration_state_revision CHECK (revision >= 0)
 );
 
+INSERT INTO security_declaration_state (revision, digest) VALUES (0, NULL);
+
 -- One row per column that changed: the tenant's profile, or a client's sender_constraint,
 -- user_audiences, resource_identifier or grants_valid_after. Written only by the trigger below, so
 -- a raw SQL write is recorded too. Not tenant-scoped (no row-level security), like the tenant
 -- registry: the application role has no privilege on it at all, and SecurityHistoryIT pins that.
--- changed_by is the session's login role, which a SECURITY DEFINER function does not change.
+-- changed_by is the session's login role, which a SECURITY DEFINER function does not change. A
+-- deleted client is recorded too (new_value NULL).
 CREATE TABLE security_history (
     id          BIGINT       GENERATED ALWAYS AS IDENTITY,
     tenant_id   UUID         NOT NULL,
@@ -53,15 +61,24 @@ REVOKE ALL ON security_history, security_declaration_state FROM PUBLIC;
 
 -- SECURITY DEFINER, owned by the migration role that owns the history table, so the application
 -- role's own writes to a client (a creation, a flush of the entity) are recorded without its holding
--- any privilege on the history. The search path is pinned.
-CREATE FUNCTION record_security_change() RETURNS trigger
+-- any privilege on the history.
+--
+-- The safe-definer idiom, because the caller is the application role, which may create temporary
+-- objects (TEMPORARY is granted to PUBLIC on the database by default) and which must not be able to
+-- shadow what this function names: the search path lists pg_temp explicitly and LAST (an unlisted
+-- pg_temp is searched first), and every relation in the body is schema-qualified. SecurityDeclarationIT
+-- replays the shadowing attack as the application role. TEMPORARY is not revoked here: the migration
+-- role does not own the database, and the roles are provisioned out of band; the idiom does not
+-- depend on it.
+CREATE FUNCTION public.record_security_change() RETURNS trigger
     LANGUAGE plpgsql
     SECURITY DEFINER
-    SET search_path = pg_catalog, public
+    SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    old_row    JSONB := CASE WHEN TG_OP = 'UPDATE' THEN to_jsonb(OLD) ELSE '{}'::jsonb END;
-    new_row    JSONB := to_jsonb(NEW);
+    old_row    JSONB := CASE WHEN TG_OP = 'INSERT' THEN '{}'::jsonb ELSE pg_catalog.to_jsonb(OLD) END;
+    new_row    JSONB := CASE WHEN TG_OP = 'DELETE' THEN '{}'::jsonb ELSE pg_catalog.to_jsonb(NEW) END;
+    key_row    JSONB := CASE WHEN TG_OP = 'DELETE' THEN old_row ELSE new_row END;
     watched    TEXT[];
     col        TEXT;
 BEGIN
@@ -73,11 +90,12 @@ BEGIN
     FOREACH col IN ARRAY watched LOOP
         IF (old_row ->> col) IS DISTINCT FROM (new_row ->> col) THEN
             IF TG_TABLE_NAME = 'tenant' THEN
-                INSERT INTO security_history (tenant_id, column_name, old_value, new_value)
-                VALUES (NEW.tenant_id, col, old_row ->> col, new_row ->> col);
+                INSERT INTO public.security_history (tenant_id, column_name, old_value, new_value)
+                VALUES ((key_row ->> 'tenant_id')::uuid, col, old_row ->> col, new_row ->> col);
             ELSE
-                INSERT INTO security_history (tenant_id, baseline_id, client_key, column_name, old_value, new_value)
-                VALUES (NEW.tenant_id, NEW.baseline_id, NEW.client_key, col, old_row ->> col, new_row ->> col);
+                INSERT INTO public.security_history (tenant_id, baseline_id, client_key, column_name, old_value, new_value)
+                VALUES ((key_row ->> 'tenant_id')::uuid, (key_row ->> 'baseline_id')::uuid, key_row ->> 'client_key',
+                        col, old_row ->> col, new_row ->> col);
             END IF;
         END IF;
     END LOOP;
@@ -85,13 +103,13 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION record_security_change() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.record_security_change() FROM PUBLIC;
 
 CREATE TRIGGER trg_tenant_security_history
-    AFTER INSERT OR UPDATE OF profile ON tenant
-    FOR EACH ROW EXECUTE FUNCTION record_security_change();
+    AFTER INSERT OR DELETE OR UPDATE OF profile ON tenant
+    FOR EACH ROW EXECUTE FUNCTION public.record_security_change();
 
 CREATE TRIGGER trg_oauth_client_security_history
-    AFTER INSERT OR UPDATE OF sender_constraint, user_audiences, resource_identifier, grants_valid_after
+    AFTER INSERT OR DELETE OR UPDATE OF sender_constraint, user_audiences, resource_identifier, grants_valid_after
     ON oauth_client
-    FOR EACH ROW EXECUTE FUNCTION record_security_change();
+    FOR EACH ROW EXECUTE FUNCTION public.record_security_change();

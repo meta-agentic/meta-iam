@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package dev.tessera.iam.adapter.rest.token;
 
+import dev.tessera.iam.domain.client.SenderBinding;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import java.util.Optional;
@@ -25,7 +26,8 @@ public class TrustedClientCertificate {
     TrustedClientCertificate(
             @ConfigProperty(name = "iam.client-certificate.trust-header", defaultValue = "false") boolean trustHeader,
             @ConfigProperty(name = "iam.tenancy.fixed-tenant") Optional<String> fixedTenant) {
-        this.trusted = trustHeader && fixedTenant.map(String::trim).filter(value -> !value.isEmpty()).isEmpty();
+        this.trusted = SenderBinding.certificatesBelieved(
+                trustHeader, fixedTenant.map(String::trim).filter(value -> !value.isEmpty()).isPresent());
     }
 
     /** For CDI's client proxy. */

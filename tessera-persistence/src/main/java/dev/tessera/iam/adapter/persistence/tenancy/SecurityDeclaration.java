@@ -1,10 +1,15 @@
 package dev.tessera.iam.adapter.persistence.tenancy;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -12,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.HexFormat;
 import java.util.UUID;
 import java.util.stream.StreamSupport;
 
@@ -81,7 +87,11 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
     static SecurityDeclaration parse(String json, Optional<UUID> fixedTenant) {
         JsonNode root;
         try {
-            root = new ObjectMapper().readTree(json);
+            root = new ObjectMapper()
+                    .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                    .readerFor(JsonNode.class)
+                    .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                    .readTree(json);
         } catch (IOException e) {
             throw new IllegalStateException("security declaration: not valid JSON", e);
         }
@@ -91,8 +101,9 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
         String where = "security declaration";
         onlyKnown(root, ROOT_FIELDS, where);
         JsonNode revision = root.get("revision");
-        if (revision == null || !revision.isIntegralNumber() || revision.asLong() < 0) {
-            throw new IllegalStateException(where + ": revision must be a non-negative integer");
+        if (revision == null || !revision.isIntegralNumber() || !revision.canConvertToLong()
+                || revision.asLong() < 0) {
+            throw new IllegalStateException(where + ": revision must be a non-negative integer that fits a long");
         }
         List<TenantEntry> tenants = array(root, "tenants", where).stream()
                 .map(node -> tenantEntry(node, where + ": tenants[" + indexOf(root.get("tenants"), node) + "]"))
@@ -105,6 +116,20 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
         requireDistinct(clients.stream().map(c -> List.of(c.tenant(), c.baseline(), c.clientId())).toList(),
                 where + ": a client is declared twice");
         return new SecurityDeclaration(revision.asLong(), tenants, clients);
+    }
+
+    /**
+     * A digest of what was declared, independent of whitespace and of the order of fields in the
+     * file: the same revision with a different digest is refused, so two files cannot alternate
+     * under one number.
+     */
+    String digest() {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(toString().getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is unavailable", e);
+        }
     }
 
     private static List<JsonNode> array(JsonNode root, String field, String where) {

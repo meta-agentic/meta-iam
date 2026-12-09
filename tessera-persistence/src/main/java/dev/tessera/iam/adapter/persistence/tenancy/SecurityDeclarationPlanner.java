@@ -48,11 +48,16 @@ final class SecurityDeclarationPlanner {
     /** What is stored: the registry, the clients and the revision last applied. */
     interface Store {
 
-        OptionalLong revision();
+        /** The revision applied last and a digest of its content ({@code null} while none is applied). */
+        Applied applied();
 
         Optional<SecurityProfile> profile(UUID tenant);
 
         Optional<StoredClient> client(UUID tenant, UUID baseline, String clientId);
+    }
+
+    /** @param revision the highest revision applied (0 before any); @param digest its content digest, or {@code null} */
+    record Applied(long revision, String digest) {
     }
 
     /** The columns of a stored client the declaration reads. */
@@ -82,11 +87,12 @@ final class SecurityDeclarationPlanner {
 
     /**
      * @param revision the revision to store, or empty when nothing is applied
+     * @param digest   the digest of the content applied under it
      * @param tenants  the registry changes
      * @param clients  the client changes
      * @param events   what to log
      */
-    record Plan(OptionalLong revision, List<TenantChange> tenants, List<ClientChange> clients, List<Event> events) {
+    record Plan(OptionalLong revision, String digest, List<TenantChange> tenants, List<ClientChange> clients, List<Event> events) {
 
         boolean appliesNothing() {
             return revision.isEmpty();
@@ -99,11 +105,17 @@ final class SecurityDeclarationPlanner {
      * @throws IllegalStateException if a declared value would be refused
      */
     static Plan plan(SecurityDeclaration declaration, Policy policy, Store store) {
-        OptionalLong stored = store.revision();
-        if (stored.isPresent() && stored.getAsLong() > declaration.revision()) {
-            return new Plan(OptionalLong.empty(), List.of(), List.of(), List.of(new Event(true,
+        Applied stored = store.applied();
+        if (stored.revision() > declaration.revision()) {
+            return new Plan(OptionalLong.empty(), null, List.of(), List.of(), List.of(new Event(true,
                     "security declaration: revision " + declaration.revision() + " is lower than the revision "
-                            + stored.getAsLong() + " already applied; nothing written")));
+                            + stored.revision() + " already applied; nothing written")));
+        }
+        String digest = declaration.digest();
+        if (stored.revision() == declaration.revision() && stored.digest() != null
+                && !stored.digest().equals(digest)) {
+            throw refused("revision " + declaration.revision() + " was applied with different content; "
+                    + "raise the revision to declare something else");
         }
         List<Event> events = new ArrayList<>();
         Map<UUID, SecurityProfile> after = new HashMap<>();
@@ -115,7 +127,7 @@ final class SecurityDeclarationPlanner {
                 .map(entry -> clientChange(entry, policy, store, events, after))
                 .flatMap(Optional::stream)
                 .toList();
-        return new Plan(OptionalLong.of(declaration.revision()), tenants, clients, List.copyOf(events));
+        return new Plan(OptionalLong.of(declaration.revision()), digest, tenants, clients, List.copyOf(events));
     }
 
     private static Optional<TenantChange> tenantChange(
@@ -238,8 +250,11 @@ final class SecurityDeclarationPlanner {
             events.add(new Event(false, "security declaration: " + who + " resource_identifier changed"));
         }
         if (change.grantsValidAfter().stated()) {
-            events.add(new Event(true, "security declaration: " + who + " grants_valid_after moved to "
-                    + change.grantsValidAfter().value()));
+            Instant to = change.grantsValidAfter().value();
+            boolean revives = to == null || (stored.grantsValidAfter() != null && to.isBefore(stored.grantsValidAfter()));
+            events.add(new Event(true, "security declaration: " + who + " grants_valid_after moved to " + to
+                    + (revives ? "; families created before " + stored.grantsValidAfter()
+                            + " that it refused become usable again" : "")));
         }
     }
 

@@ -4,6 +4,7 @@ import io.quarkus.flyway.FlywayConfigurationCustomizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Policy;
+import dev.tessera.iam.domain.client.SenderBinding;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -79,15 +80,19 @@ public class TenantRegistration implements FlywayConfigurationCustomizer {
     boolean trustCertificateHeader;
 
     @Inject
+    @ConfigProperty(name = "iam.security.declaration-max-bytes", defaultValue = "1048576")
+    long declarationMaxBytes;
+
+    @Inject
     @ConfigProperty(name = "iam.oidc.issuer")
     Optional<String> issuer;
 
     @Override
     public void customize(FluentConfiguration configuration) {
         Set<UUID> declared = declaredTenants(registeredTenants, fixedTenant);
-        Optional<SecurityDeclaration> declaration = readDeclaration(declarationFile, fixedTenant);
+        Optional<SecurityDeclaration> declaration = readDeclaration(declarationFile, fixedTenant, declarationMaxBytes);
         Policy policy = new Policy(parseMinimum(minimumProfile), allowUnboundClients,
-                trustCertificateHeader && fixed(fixedTenant).isEmpty(), issuer.map(String::trim).orElse(""));
+                SenderBinding.certificatesBelieved(trustCertificateHeader, fixed(fixedTenant).isPresent()), issuer.map(String::trim).orElse(""));
         List<Callback> callbacks = new ArrayList<>(List.of(configuration.getCallbacks()));
         callbacks.add(new RegisterAfterMigrate(declared, declaration, policy));
         configuration.callbacks(callbacks.toArray(Callback[]::new));
@@ -129,9 +134,14 @@ public class TenantRegistration implements FlywayConfigurationCustomizer {
      *
      * @throws IllegalStateException if the file cannot be read or is malformed
      */
-    static Optional<SecurityDeclaration> readDeclaration(Optional<String> file, Optional<String> fixedTenant) {
+    static Optional<SecurityDeclaration> readDeclaration(
+            Optional<String> file, Optional<String> fixedTenant, long maxBytes) {
         return file.map(String::trim).filter(path -> !path.isEmpty()).map(path -> {
             try {
+                if (Files.size(Path.of(path)) > maxBytes) {
+                    throw new IllegalStateException("security declaration: " + path + " is larger than "
+                            + maxBytes + " bytes (iam.security.declaration-max-bytes)");
+                }
                 return SecurityDeclaration.parse(Files.readString(Path.of(path)), fixed(fixedTenant));
             } catch (IOException e) {
                 throw new IllegalStateException("security declaration: cannot read " + path, e);
