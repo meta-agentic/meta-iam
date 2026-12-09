@@ -16,6 +16,7 @@ The decisions D1 to D7 are unchanged by any line below. An amendment marked Prop
 | 2026-10-29 | Proposed. |
 | 2026-10-30 | Accepted. |
 | 2026-12-09 | [Amendment 1](#amendment-1-proposed--a-back-end-for-frontend-is-a-delegated-client-from-the-first-hop) proposed: a back-end-for-frontend that must call APIs with `act` naming itself is a delegated client from the first hop, with no token exchange; the comparison is [BFF delegation: two routes compared](../research/bff-delegation-route-comparison.md). Not in force. |
+| 2026-12-09 | Amendment 1 revised after two independent reviews: its rules renamed M1 to M5 (ADR-IAM-009 has audience rules A1 and A2); the first-hop gate completed and its enforcement named; a type-level guard and no `client_credentials` for a marked client; the life cycle of a hop-1 family; key custody; the assurance levels moved from `act` to a top-level claim; two BFF threat rows and the declared residuals. Not in force. |
 
 ---
 
@@ -252,68 +253,120 @@ Who may revoke: a delegated token and its subtree may be revoked by the subject,
 
 | Field | Value |
 |---|---|
-| Status | **Proposed** (2026-12-09). Not in force: D1 to D7 above stand as accepted, and nothing below changes their text. |
+| Status | **Proposed** (2026-12-09, revised the same day after two independent reviews). Not in force: D1 to D7 above stand as accepted, and nothing below changes their text until this amendment is accepted. |
 | Date | 2026-12-09 |
-| Relates to | [BFF delegation: two routes compared](../research/bff-delegation-route-comparison.md) (the comparison, sources and code references), [ADR-IAM-009](ADR-IAM-009-sender-constraint-refresh-binding-and-audience.md) D1 to D3 (binding, refresh, audience), [ADR-IAM-010](ADR-IAM-010-security-floor-and-tenant-profiles.md) D5 (rotation by profile), [ADR-IAM-004](ADR-IAM-004-end-user-session-and-consent.md) D1 (consent for every client), [ADR-IAM-011](ADR-IAM-011-realm-chosen-by-issuer-url.md) (the realm's opaque id) |
+| Relates to | [BFF delegation: two routes compared](../research/bff-delegation-route-comparison.md) (the comparison, sources, code references and size), [ADR-IAM-009](ADR-IAM-009-sender-constraint-refresh-binding-and-audience.md) D1 to D5 (binding, refresh, audience, the operator's declaration), [ADR-IAM-010](ADR-IAM-010-security-floor-and-tenant-profiles.md) D5 (rotation by profile), [ADR-IAM-004](ADR-IAM-004-end-user-session-and-consent.md) D1 (consent for every client), [ADR-IAM-011](ADR-IAM-011-realm-chosen-by-issuer-url.md) D2 (the realm's opaque id) |
+
+The rules of this amendment are numbered M1 to M5, so that they are not confused with ADR-IAM-009's audience rules A1 and A2, which they use.
 
 ### Background
 
-A back-end-for-frontend (BFF) is the server half of a browser application: it signs the user in with the authorization-code flow as a confidential client, keeps the tokens, and forwards the browser's calls to APIs with a token attached. Some deployments want each such call to carry a token whose `sub` is the user and whose `act` is the BFF, for one API, so that the API authorizes the pair rather than the user alone.
+A back-end-for-frontend (BFF) is the server half of a browser application: it signs the user in with the authorization-code flow as a confidential client, keeps the tokens, and forwards the browser's calls to APIs with a token attached (RFC 10017, BCP 212, §6.1). Some deployments want each such call to carry a token whose `sub` is the user and whose `act` is the BFF, for one API, so that the API authorizes the pair rather than the user alone.
 
 As accepted, this record gives a BFF registered as an ordinary client no way to that token. Its sign-in token has no `act`, and D2 consequence 1 says that a token without `act` that is not recorded in lineage is never a subject token, so it cannot be exchanged. D2 does describe another way in: "the authorization-code flow for a client registered as an agent, whose token already carries `act`".
 
-The comparison weighed two routes: the BFF registered as an agent, so its tokens carry `act` from the first hop and a refresh naming one `resource` gives a token for one API (route A); or a change to D2 that lets a BFF exchange its own sign-in token, which has no `act` (route B). It recommends route A. Route A needs no change to D1 to D7, but three rules it depends on are only implicit in the accepted text. This amendment states them (A2 to A4), states the route (A1), and records route B as rejected.
+The comparison weighed two routes: the BFF registered as an agent, so its tokens carry `act` from the first hop and a refresh naming one `resource` gives a token for one API (route A); or a change to D2 that lets a BFF exchange its own sign-in token, which has no `act` (route B). It recommends route A. Route A needs no change to the exchange rules, but a client that only ever works at the first hop needs rules the accepted text leaves implicit or does not have. This amendment states them.
 
 Code references are at `main` commit `648cd97`, with the path abbreviations above.
 
-### A1 — A BFF that must be named as actor is registered as an agent, and needs no exchange
+### M1 — A BFF that must be named as actor is registered as an agent, never holds a token without `act`, and needs no exchange
 
-**Decision.** A client that calls APIs for a signed-in person and must be named in `act` is registered as an agent. Its tokens carry `act` from the first hop, under a delegation grant the person gives at sign-in (D2, D4). It reaches each API by naming it in `resource` at `/par` or `/authorize` and at the code and refresh grants, through ADR-IAM-009 D3's rules A1 and A2, which are built (`api/TokenService.java:232-254`, `api/RefreshService.java:209-218`). No token exchange is needed for this, and the exchange grant is not enabled for it.
+**Decision.** A client that calls APIs for a signed-in person and must be named in `act` carries a marker on the client model (open item 1 proposes its name). Its tokens carry `act` from the first hop, under a delegation grant the person gives at sign-in (D2, D4). It reaches each API by naming it in `resource` at `/authorize` (and at `/par` once that is built) and at the code and refresh grants, through ADR-IAM-009's rules A1 and A2, which are built (`api/TokenService.java:232-254`, `api/RefreshService.java:209-218`). No token exchange is needed for this, and the exchange grant is not enabled for it.
 
-**What it means.** Every access token tessera issues to such a client carries `act` naming it; no path issues it a token without `act`. A BFF that calls one API forwards the token it received at sign-in. A BFF that calls several refreshes once per API per access-token lifetime, naming that API.
-
-**Consequences.**
-1. Under `standard` each of those refreshes rotates the refresh token (ADR-IAM-010 D5), so the BFF serialises refreshes within one session; under `fapi2` nothing rotates.
-2. The consent screen is D4's delegation grant: the BFF, the APIs, the scopes, depth 1, no sub-agents and an expiry. ADR-IAM-004 D1 already asks for consent for every client, so the screen is not new; its content is. The person is asked again when the grant expires and when an API is added, since an audience added later never enters an existing family (ADR-IAM-009 D3, rule A2).
-3. D2's same-actor exchange from a hop-1 token stays available to such a client once the exchange grant ships under D6's rollout. It is not needed for the use this amendment covers.
-4. Threat model rows 18 to 21, 23 to 25 and 28 apply on the code and refresh grants for such a client, and each needs a test on that path besides the planned exchange tests. Rows 22, 26 and 27 do not apply at hop 1.
-
-**Why.** It is the back-end-for-frontend pattern of the IETF browser-based-apps guidance (draft 27, §6.1) with standard parameters added, `resource` (RFC 8707 §2.2) and a DPoP proof (RFC 9449 §5), so a stock OIDC client with only the issuer URL still works. It stays inside the code and refresh flows the FAPI 2.0 Security Profile defines (§5.3.2). And it keeps D2 consequence 1 whole: only tokens that already carry `act` enter an exchange.
-
-### A2 — An agent authenticates by key on the code and refresh grants
-
-**Decision.** A client registered as an agent authenticates at `/token` by key on the code and refresh grants: `private_key_jwt`, or mTLS once RFC 8705 §2 authentication is built (D1). A client secret is refused for an agent at registration, by the domain invariant and database `CHECK` of D7 guard 1 extended to agents, and at use with `invalid_client`. The configuration point `exchange.actor-proof` applies at the first hop to the client assertion on those grants, and the level is stamped in the hop-1 `act` as D2 requires for every `act` object; the point keeps its name. Sender constraint is `dpop` or `mtls`, never `none` (D5; ADR-IAM-009 D1 consequence 9).
+- **Type-level guard.** D7 guard 3 is extended to the first hop. The domain type for a delegated access token cannot be constructed without a non-empty actor and a `cnf`. The code and refresh paths mint every access token through one function that returns that type whenever the client carries the marker. An architecture test pins that the access-token signer calls of those paths (`api/TokenService.java:257`, `api/RefreshService.java:335`) are reached only through that function, and a response-level test checks that every access token issued to a marked client carries `act` and `cnf`.
+- **No `client_credentials`.** The marker and the `client_credentials` grant are refused together, at write and by a database `CHECK`. A `client_credentials` token names no person, so it would be a token the client holds without `act`. An agent acting for itself is an autonomous root (D2), registered separately.
 
 **Consequences.**
-1. The refusal of client assertions outside `client_credentials` (`rest/TokenResource.java:122-125`) is lifted for the code and refresh grants.
-2. `/revoke` and `/introspect` accept client-assertion authentication (D6), so a key-authenticated BFF can still sign a user out.
+1. A BFF that calls one API forwards the token it received at sign-in. One that calls several refreshes once per API per access-token lifetime. Under `standard` each refresh rotates (ADR-IAM-010 D5) and the reuse grace is off by default (`iam.refresh.reuse-grace`), so the BFF serialises refreshes within one session or a concurrent pair burns the family. Under `fapi2` nothing rotates.
+2. Refresh tokens need `offline_access` in the grant and a UUID subject (`api/TokenService.java:369-372`), so the consent screen shows it.
+3. The consent screen is D4's delegation grant: the BFF, the APIs, the scopes, depth 1, no sub-agents and an expiry. ADR-IAM-004 D1 already asks for consent for every client, so the screen is not new; its content is. The person is asked again when the grant expires and when an API is added, since an audience added later never enters an existing family (ADR-IAM-009 D3, rule A2).
+4. The `resource` the BFF requests for each outbound route comes from its fixed allow-list of routes, never from the incoming request (RFC 10017 §6.1.3.6). This is a requirement on the BFF, stated in the client guide; tessera's one-audience rule limits a token that leaks to the API it names.
+5. D2's same-actor exchange from a hop-1 token stays available to such a client once the exchange grant ships under D6's rollout. It is not needed for the use this amendment covers.
+6. Threat model rows 18 to 21, 23 to 25 and 28 apply on the code and refresh grants for a marked client, and each needs a test on that path besides the planned exchange tests. Rows 22, 26 and 27 do not apply at the first hop.
 
-**Why.** The floor this record keeps in every state names a key-authenticated actor, and `act` names an actor. D7 guard 1 wrote the key rule for clients registered for the exchange grant only, which leaves a hop-1 agent authenticated by a secret allowed by the letter of the text.
+**Why.** It is the BFF pattern of RFC 10017 with standard parameters added, `resource` (RFC 8707 §2.2) and a DPoP proof (RFC 9449 §5), so a stock OIDC client with only the issuer URL still works for a BFF that calls one API. It stays inside the code flow that FAPI 2.0 had analysed (§5.3.2.1 Note 2). And it keeps D2 consequence 1 whole: only tokens that already carry `act` enter an exchange.
 
-### A3 — Issuing at the first hop has its own gate
+### M2 — A marked client authenticates by key, with its long-term key in separate custody
 
-**Decision.** Tessera issues no hop-1 token carrying `act` until all of these have shipped: the lineage store recording hop-1 tokens with their grant and refresh family, with the fail-closed active check and introspection that echoes `act` (D6); the delegation grant with its expiry, its check at `/authorize` and its consent page (D4); DPoP for confidential clients at the code grant and a refresh that proves the family's binding and keeps `cnf`, scope and realm (ADR-IAM-009 D1, D2), and re-emits `act` (D2 consequence 4); key authentication on the code and refresh grants and assertion authentication at `/revoke` and `/introspect` (A2); the realm's opaque id that `act.iss` names (D2; ADR-IAM-011); and a bound on the hop-1 access-token lifetime, with the DPoP age and skew bounds. The exchange grant's rollout (D6) is unchanged and is not a prerequisite of the first hop.
-
-**Why.** D6's decision records hop-1 tokens in lineage, but its rollout paragraph gates only the exchange grant. Without a gate of its own, hop 1 would either wait for the whole exchange grant, whose rollout needs the forwarded-proof store and the hand-off rules hop 1 never uses, or ship before the revocation D6 requires.
-
-### A4 — A hop-1 refresh family ends with its grant
-
-**Decision.** A refresh-token family issued to an agent records its delegation grant. A refresh after the grant has expired or been withdrawn is `invalid_grant`; withdrawal also revokes the family. A refreshed token takes `act` from the family, never from the request, keeps the persisted `cnf`, the scope and the realm claims, and its `exp` is no later than the grant's expiry (D3, applied at the first hop).
+**Decision.** A marked client authenticates at `/token` by key on the code and refresh grants: `private_key_jwt`, or mTLS once RFC 8705 §2 authentication is built (D1). A client secret is refused for a marked client at write, by D7 guard 1's domain invariant and database `CHECK` extended to the marker, and at use with `invalid_client`. Its effective `exchange.actor-proof` level is at least `client-attested-key`: the assertion names the DPoP key in `cnf.jkt`, and the long-term client key is held in separate custody, a key service the host can ask to sign but cannot read. The configuration point keeps its name. Its sender constraint is `dpop` only until the certificate trust switch ships, because today the certificate thumbprint comes from a request header and becomes `cnf` unchecked (`api/TokenService.java:329-330`); after that `mtls` is allowed too, and `none` never (D5; ADR-IAM-009 D1 consequence 9).
 
 **Consequences.**
-1. No session that depends on such a BFF's tokens outlives the person's grant. The BFF's own cookie session should end when its refresh token can no longer be used (browser-based apps draft 27, §6.1.2.2).
+1. `TokenRequestCommand` and `RefreshCommand` carry the assertion, both services authenticate by it (`api/TokenService.java:198-214`, `api/RefreshService.java:352-368` take a secret only today), and the refusal of assertions outside `client_credentials` (`rest/TokenResource.java:122-125`) is lifted for the code and refresh grants. `/revoke` and `/introspect` already accept assertions (commit `8caf926`).
+2. The DPoP key the assertion names may be shared by the BFF's instances, as ADR-IAM-009 D1 consequence 6 requires under strict continuity, or be per instance with sessions pinned to an instance.
+
+**Declared residual.** A BFF host holds every session's refresh token, the means to have its client key sign, and the DPoP key. An attacker who controls the host can refresh silently for every session while the compromise lasts. Separate custody means nothing reusable leaves the host, so the compromise ends when the host is recovered; it does not prevent use during the compromise.
+
+**Why.** The floor this record keeps in every state names a key-authenticated actor, and `act` names an actor; D7 guard 1 wrote the key rule for clients registered for the exchange grant only. A BFF is one client holding every user's grant, so the RFC 9449 §11.11 gap that `client-attested-key` closes, and the theft of its long-term key, would each reach every user at once.
+
+### M3 — Issuing at the first hop has its own gate, and the marker cannot be stored before it is met
+
+**Decision.** Tessera issues no hop-1 token carrying `act` until all of these have shipped:
+1. The lineage store recording hop-1 tokens with their grant and refresh family, the fail-closed active check, and introspection that echoes `act` (D6).
+2. The delegation grant with its expiry, its check at `/authorize`, its consent page, and a way for the person to withdraw it; the consent port can only check and record today (`api/port/out/ConsentStorePort.java:24,35`).
+3. DPoP for confidential clients at the code grant, a DPoP proof on the refresh command (`rest/TokenResource.java:148-149` builds it without one), and a refresh that proves the family's binding, keeps `cnf`, scope and realm (ADR-IAM-009 D1, D2) and re-emits `act` (D2 consequence 4).
+4. Key authentication on the code and refresh grants (M2), with the global `private_key_jwt` spent set of D1; the assertion replay store is per instance today (`rest/token/NimbusClientAssertionVerifier.java:84-131`).
+5. A DPoP proof `jti` store shared across instances.
+6. The resource registration attribute "verifies sender constraint" (D5): a token carrying `act` is minted only for a resource that has it.
+7. Sender constraint `dpop` only, until the certificate trust switch ships (M2).
+8. The realm's opaque id that `act.iss` names (D2; ADR-IAM-011 D2).
+9. The hop-1 lifetime cap (M4), and the DPoP age and skew bounds.
+
+**Enforcement.** The marker enters the client model and the operator's declaration (ADR-IAM-009 D5) only in the change that completes this list. From then on, the declaration writer refuses to set the marker, and startup fails, while the shared replay stores or the lineage store are not configured; a test pins each refusal. The exchange grant's rollout (D6) is unchanged and is not a prerequisite of the first hop.
+
+**Why.** D6's decision records hop-1 tokens in lineage, but its rollout paragraph gates only the exchange grant. Without a gate of its own, hop 1 would either wait for the whole exchange grant, whose rollout needs the forwarded-proof store and the hand-off rules hop 1 never uses, or ship below the floor this record keeps: per-instance replay stores, a header-trusted certificate, or tokens nobody can revoke.
+
+### M4 — The life cycle of a hop-1 family and its tokens
+
+**Decision.**
+1. A refresh-token family issued to a marked client records its delegation grant. A refresh after the grant has expired or been withdrawn is `invalid_grant`, and withdrawal also revokes the family. RFC 9700 §4.14.2 requires a refresh token to be bound to the scope and resource servers the resource owner consented to; the grant is that consent.
+2. A refreshed token takes `act` from the family, never from the request, keeps the persisted `cnf`, the scope and the realm claims, and its `exp` is no later than the grant's expiry (D3, applied at the first hop).
+3. Revoking a family on any path, sign-out, a replay burn or `/revoke`, deactivates every recorded hop-1 access token issued from it, through the family id that lineage records.
+4. Setting or clearing the marker moves the client's `grants_valid_after` (ADR-IAM-009 D5) to the time of the change, so families created before it end and no client holds a family minted under the other rule. Only the operator sets or clears it, through the audited declaration; threat model row 29 extends to the marker.
+5. A hop-1 access token lives at most 15 minutes; the default is 5 minutes, today's default for the code grant (`rest/config/AuthFlowConfig.java:35-36`). A larger configured value fails startup. This is the cap D6 consequence 1 relies on.
+
+**Consequences.**
+1. No session that depends on a marked BFF's tokens outlives the person's grant. The BFF's own cookie session should end when its refresh token can no longer be used (RFC 10017 §6.1.2.2).
 2. The family gains a grant reference, beside the binding and resource columns of ADR-IAM-009 D4.
+3. A resource server that validates locally sees a revocation within 15 minutes at most; an operation it cannot undo introspects instead (D6 consequence 1).
+
+### M5 — The assurance levels of the current hop are a top-level claim, not members of `act`
+
+**Decision.** The effective levels of the hop that presents the token (`exchange.actor-proof`, `handoff.redeemer-binding`) go in one top-level claim, a JSON object with one member per configuration point, provisionally named `actor_assurance` (open item 5). `act` carries only the actor's identity, `iss` and `sub`. This amends D2's sentence "Each `act` object also carries the hop's effective levels" and configuration rule 5, "stamped into its `act` object". The levels of earlier hops stay in lineage.
+
+**Why.** RFC 8693 §4.1 says the claims inside `act` "pertain only to the identity of the actor", and that a consumer applying access-control policy "MUST only consider the token's top-level claims and the party identified as the current actor". Levels inside `act` would be a deviation that a conforming resource server is told to ignore. Chain monotonicity (rule 4) makes the current hop's level at least every earlier hop's, so a top-level claim for the current hop carries everything a resource server needs, as `acr` does for a person.
+
+### Threat model rows to add on acceptance
+
+- **Client hijacking through the BFF** (RFC 10017 §5.2.3, §6.1.4.1): malicious code in the browser application sends requests through the BFF, which attaches the user's token. `act` does not prevent it, and RFC 10017 says nothing will apart from stopping the malicious code. Declared residual, bounded by single-audience, short-lived tokens (M4) and by the BFF's own anomaly detection and rate limits.
+- **Token leakage to a wrong host** (RFC 10017 §6.1.3.6): the BFF is steered into forwarding a token to an unintended server. Mitigation: the outbound `resource` comes from the BFF's fixed route allow-list, never from the request (M1 consequence 4), and each token names one API.
+- **Row 29** extends to the marker: someone other than the operator sets or clears it (M4).
+
+### Declared residuals (Amendment 1)
+
+- **BFF key custody** (M2): silent refresh for every session while the host is compromised.
+- **Lineage outage:** the active check fails closed (D6 consequence 3). For a marked BFF that stops every refresh and every introspection of its users' tokens: every user of the web application, not only agents, loses access until lineage recovers.
+- **Client hijacking through the BFF**, above.
 
 ### Rejected alternatives (Amendment 1)
 
-- **Route B: the BFF exchanges its own sign-in token, which has no `act`.** It reverses D2 consequence 1 for a new kind of recorded root, leaves the BFF holding tokens for the user without `act` whose safety rests on its audience list naming only its own URL, adds an issuing path outside the BFF pattern and outside the flows FAPI 2.0 analyses, and needs the whole exchange grant and D6's rollout first. It gives nothing that A1 and D2's same-actor exchange do not. Reopen it if a deployment needs one client to hold tokens without `act` for some APIs and with `act` for others, or if a BFF library is found that can perform an RFC 8693 exchange but cannot send `resource` on refresh.
+- **Route B: the BFF exchanges its own sign-in token, which has no `act`.** It reverses D2 consequence 1 for a new kind of recorded root, leaves the BFF holding tokens for the user without `act` whose safety rests on its audience list naming only its own URL, adds an issuing path outside the RFC 10017 BFF pattern and outside the flows FAPI 2.0 has analysed, and needs the whole exchange grant and D6's rollout first. It gives nothing that M1 and D2's same-actor exchange do not. Reopen it if a deployment needs one client to hold tokens without `act` for some APIs and with `act` for others, or if a BFF library is found that can perform an RFC 8693 exchange but cannot send `resource` on refresh.
 - **ADR-IAM-004 consent plus the operator's audience list as the delegation basis, with no grant.** Client registration would become the authority to act, which threat row 18 refuses, and it would bring back the first-party exemption ADR-IAM-004 D1 rejected.
 - **An open-ended grant for a first-party BFF, so that its users are not asked again.** D4 never allows an open-ended grant.
 - **Taking the actor from `client_id`, which every RFC 9068 access token already carries.** Rejected by this record already: a token issued to a client says nothing about whose authority it uses.
+- **`client_credentials` on a marked client.** It would issue the client tokens without `act`, which M1 rules out by construction.
+- **Keeping the levels inside `act` and declaring the deviation from RFC 8693 §4.1.** A conforming resource server would be told to ignore what it is meant to check.
+
+### Options for the decision (Amendment 1)
+
+Listed for the maintainers, not decided here.
+1. **No refresh rotation for marked, confidential, sender-constrained clients under `standard`.** FAPI 2.0 §5.3.2.1 Note 1 says rotation brings no security benefit for confidential clients with sender-constrained tokens, and RFC 9700 §4.14.2 asks for rotation or sender constraint only for public clients. It removes the concurrent-refresh burn of M1 consequence 1. It would amend ADR-IAM-010 D5.
+2. **Per-task scopes.** A per-task scope is never covered by a standing grant (D4), so a BFF that needs one runs a fresh `/authorize` with `authorization_details` (RFC 9396) for that task.
+3. **A stock-library check before acceptance.** Run a stock BFF library against tessera to see whether it sends `resource` on refresh and can keep one access token per API.
 
 ### Open items (Amendment 1)
 
-1. **The name of the marker.** This record says "agent"; a BFF is not one in everyday speech. *Recommendation:* one marker on the client model, named for what it does (a client that acts for a person and is named in `act`), with "agent" kept in this record's text.
+1. **The marker's name.** `ClientUse.ACTS_FOR_PERSON` (`dom/client/ClientUse.java:9`) already names the code and refresh grants for a profile check, so the marker needs another name. *Recommendation:* `named_actor`, a client named in `act` on every token it receives, with "agent" kept in this record's text.
 2. **The grant's expiry for a BFF.** D4's default of 30 days applies. *Recommendation:* the delegation-grant work decides whether the operator may set another bounded value per client; it is never open-ended.
-3. **Whether a stock BFF library sends `resource` on refresh and holds one access token per API.** Not verified; the Quarkus OIDC note measured DPoP on the code and refresh grants only. Checked when the first BFF moves, as ADR-IAM-009 D3 consequence 4 does for `aud`.
+3. **Whether a stock BFF library sends `resource` on refresh and holds one access token per API** (option 3). Not verified.
 4. **The lineage write rate,** one row per issued token, so sessions times APIs per access-token lifetime. Measured with the lineage change.
+5. **The name of the assurance-level claim** of M5, fixed in the change that adds it.
