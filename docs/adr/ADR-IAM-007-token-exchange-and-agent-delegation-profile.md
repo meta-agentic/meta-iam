@@ -15,8 +15,9 @@ The decisions D1 to D7 are unchanged by any line below, except as an accepted am
 |---|---|
 | 2026-10-29 | Proposed. |
 | 2026-10-30 | Accepted. |
-| 2026-12-09 | [Amendment 1](#amendment-1-proposed--a-back-end-for-frontend-is-a-delegated-client-from-the-first-hop) proposed: a back-end-for-frontend that must call APIs with `act` naming itself is a delegated client from the first hop, with no token exchange; the comparison is [BFF delegation: two routes compared](../research/bff-delegation-route-comparison.md). Not in force. |
+| 2026-12-09 | [Amendment 1](#amendment-1-accepted--a-back-end-for-frontend-is-a-delegated-client-from-the-first-hop) proposed: a back-end-for-frontend that must call APIs with `act` naming itself is a delegated client from the first hop, with no token exchange; the comparison is [BFF delegation: two routes compared](../research/bff-delegation-route-comparison.md). Not in force. |
 | 2026-12-09 | Amendment 1 revised after two independent reviews: its rules renamed M1 to M5 (ADR-IAM-009 has audience rules A1 and A2); the first-hop gate completed and its enforcement named; a type-level guard and no `client_credentials` for a marked client; the life cycle of a hop-1 family; key custody; the assurance levels moved from `act` to a top-level claim; two BFF threat rows and the declared residuals. Not in force. |
+| 2026-12-09 | Amendment 1 accepted by the maintainers. Options 1 to 3 and open items 1, 2 and 5 stay open. Threat model rows 30 and 31 added, row 29 extended. |
 
 ---
 
@@ -249,11 +250,11 @@ Who may revoke: a delegated token and its subtree may be revoked by the subject,
 
 ---
 
-## Amendment 1 (Proposed) — a back-end-for-frontend is a delegated client from the first hop
+## Amendment 1 (Accepted) — a back-end-for-frontend is a delegated client from the first hop
 
 | Field | Value |
 |---|---|
-| Status | **Proposed** (2026-12-09, revised the same day after two independent reviews). Not in force: D1 to D7 above stand as accepted, and nothing below changes their text until this amendment is accepted. |
+| Status | **Accepted** (2026-12-09). Proposed and revised the same day after two independent reviews and two verify passes. D1 to D7 above stand as accepted, except where M5 amends D2's wording and configuration rule 5. Options 1 to 3 and open items 1, 2 and 5 stay open. |
 | Date | 2026-12-09 |
 | Relates to | [BFF delegation: two routes compared](../research/bff-delegation-route-comparison.md) (the comparison, sources, code references and size), [ADR-IAM-009](ADR-IAM-009-sender-constraint-refresh-binding-and-audience.md) D1 to D5 (binding, refresh, audience, the operator's declaration), [ADR-IAM-010](ADR-IAM-010-security-floor-and-tenant-profiles.md) D5 (rotation by profile), [ADR-IAM-004](ADR-IAM-004-end-user-session-and-consent.md) D1 (consent for every client), [ADR-IAM-011](ADR-IAM-011-realm-chosen-by-issuer-url.md) D2 (the realm's opaque id) |
 
@@ -283,6 +284,7 @@ Code references are at `main` commit `648cd97`, with the path abbreviations abov
 4. The `resource` the BFF requests for each outbound route comes from its fixed allow-list of routes, never from the incoming request (RFC 10017 §6.1.3.6). This is a requirement on the BFF, stated in the client guide; tessera's one-audience rule limits a token that leaks to the API it names.
 5. D2's same-actor exchange from a hop-1 token stays available to such a client once the exchange grant ships under D6's rollout. It is not needed for the use this amendment covers.
 6. Threat model rows 18 to 21, 23 to 25 and 28 apply on the code and refresh grants for a marked client, and each needs a test on that path besides the planned exchange tests. Rows 22, 26 and 27 do not apply at the first hop.
+7. Route B (a BFF exchanging its own sign-in token) is reopened if a deployment needs one client to hold tokens without `act` for some APIs.
 
 **Why.** It is the BFF pattern of RFC 10017 with standard parameters added, `resource` (RFC 8707 §2.2) and a DPoP proof (RFC 9449 §5), so a stock OIDC client with only the issuer URL still works for a BFF that calls one API. It stays inside the code flow that FAPI 2.0 had analysed (§5.3.2.1 Note 2). And it keeps D2 consequence 1 whole: only tokens that already carry `act` enter an exchange.
 
@@ -340,6 +342,8 @@ Code references are at `main` commit `648cd97`, with the path abbreviations abov
 - **Client hijacking through the BFF** (RFC 10017 §5.2.3, §6.1.4.1): malicious code in the browser application sends requests through the BFF, which attaches the user's token. `act` does not prevent it, and RFC 10017 says nothing will apart from stopping the malicious code. Declared residual, bounded by single-audience, short-lived tokens (M4) and by the BFF's own anomaly detection and rate limits.
 - **Token leakage to a wrong host** (RFC 10017 §6.1.3.6): the BFF is steered into forwarding a token to an unintended server. Mitigation: the outbound `resource` comes from the BFF's fixed route allow-list, never from the request (M1 consequence 4), and each token names one API.
 - **Row 29** extends to the marker: someone other than the operator sets or clears it (M4).
+
+On acceptance these were added to the [threat model](../security/threat-model.md) as rows 30 and 31, and row 29 was extended.
 
 ### Declared residuals (Amendment 1)
 
