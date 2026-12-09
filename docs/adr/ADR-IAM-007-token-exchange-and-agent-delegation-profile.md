@@ -9,7 +9,7 @@
 
 ## Status log
 
-The decisions D1 to D7 are unchanged by any line below. An amendment marked Proposed is not in force.
+The decisions D1 to D7 are unchanged by any line below, except as an accepted amendment states. An amendment marked Proposed is not in force.
 
 | Date | Change |
 |---|---|
@@ -311,7 +311,7 @@ Code references are at `main` commit `648cd97`, with the path abbreviations abov
 8. The realm's opaque id that `act.iss` names (D2; ADR-IAM-011 D2).
 9. The hop-1 lifetime cap (M4), and the DPoP age and skew bounds.
 
-**Enforcement.** The marker enters the client model and the operator's declaration (ADR-IAM-009 D5) only in the change that completes this list. From then on, the declaration writer refuses to set the marker, and startup fails, while the shared replay stores or the lineage store are not configured; a test pins each refusal. The exchange grant's rollout (D6) is unchanged and is not a prerequisite of the first hop.
+**Enforcement.** The marker enters the client model and the operator's declaration (ADR-IAM-009 D5) only in the change that completes this list. From then on, the declaration writer refuses to set the marker, and startup fails, while the shared replay stores or the lineage store are not configured. The shared replay stores are an explicit backend setting, never inferred from the number of instances, so a single-node deployment must configure them too before it may mark a client. Startup can check only the markers the declaration names, because stored rows sit behind per-tenant row-level security (as ADR-IAM-009 D1 consequence 2 notes for `mtls`), so a stored marker is also refused at use with `invalid_client` while the stores or lineage are missing. A test pins each refusal. The exchange grant's rollout (D6) is unchanged and is not a prerequisite of the first hop.
 
 **Why.** D6's decision records hop-1 tokens in lineage, but its rollout paragraph gates only the exchange grant. Without a gate of its own, hop 1 would either wait for the whole exchange grant, whose rollout needs the forwarded-proof store and the hand-off rules hop 1 never uses, or ship below the floor this record keeps: per-instance replay stores, a header-trusted certificate, or tokens nobody can revoke.
 
@@ -369,4 +369,4 @@ Listed for the maintainers, not decided here.
 2. **The grant's expiry for a BFF.** D4's default of 30 days applies. *Recommendation:* the delegation-grant work decides whether the operator may set another bounded value per client; it is never open-ended.
 3. **Whether a stock BFF library sends `resource` on refresh and holds one access token per API** (option 3). Not verified.
 4. **The lineage write rate,** one row per issued token, so sessions times APIs per access-token lifetime. Measured with the lineage change.
-5. **The name of the assurance-level claim** of M5, fixed in the change that adds it.
+5. **The name of the assurance-level claim** of M5, fixed in the change that adds it. The final name should be collision-resistant or registered (RFC 7519 §4.2, §4.3).
