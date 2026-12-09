@@ -1,0 +1,202 @@
+package dev.tessera.iam.adapter.persistence.tenancy;
+
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.ClientChange;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Plan;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Policy;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.StoredClient;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Store;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.TenantChange;
+import dev.tessera.iam.domain.client.ClientAuthMethod;
+import dev.tessera.iam.domain.client.SenderConstraint;
+import dev.tessera.iam.domain.tenancy.SecurityProfile;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.UUID;
+import org.jboss.logging.Logger;
+
+/**
+ * Applies an operator's {@link SecurityDeclaration} on the administrative connection (ADR-IAM-009
+ * D5): it plans against what is stored, then writes only the planned changes and the revision, and
+ * logs each event. It is the only writer of a tenant's profile and of a client's
+ * {@code sender_constraint}, {@code user_audiences}, {@code resource_identifier} and
+ * {@code grants_valid_after}; the history of those columns is written by trigger (V21), so it
+ * does not depend on this class.
+ *
+ * <p>It runs inside the migration's transaction (see {@link TenantRegistration}), so a refusal rolls
+ * back everything this step wrote. Each client is read and written with its tenant bound, because
+ * row-level security is forced on the tables even for their owner.
+ */
+final class SecurityDeclarationWriter {
+
+    private static final Logger LOG = Logger.getLogger(SecurityDeclarationWriter.class);
+
+    private SecurityDeclarationWriter() {
+    }
+
+    /**
+     * Plans and applies a declaration.
+     *
+     * @return what was applied; {@linkplain Plan#appliesNothing() nothing} for a lower revision
+     * @throws IllegalStateException if a declared value would be refused, or the database fails
+     */
+    static Plan apply(Connection connection, SecurityDeclaration declaration, Policy policy) {
+        try {
+            Plan plan = SecurityDeclarationPlanner.plan(declaration, policy, new JdbcStore(connection));
+            plan.events().forEach(event -> {
+                if (event.warning()) {
+                    LOG.warn(event.message());
+                } else {
+                    LOG.info(event.message());
+                }
+            });
+            if (plan.appliesNothing()) {
+                return plan;
+            }
+            for (TenantChange change : plan.tenants()) {
+                writeTenant(connection, change);
+            }
+            for (ClientChange change : plan.clients()) {
+                writeClient(connection, change);
+            }
+            writeRevision(connection, plan.revision().getAsLong());
+            return plan;
+        } catch (SQLException e) {
+            throw new IllegalStateException("security declaration: writing it failed", e);
+        }
+    }
+
+    private static void writeTenant(Connection connection, TenantChange change) throws SQLException {
+        String sql = change.insert()
+                ? "INSERT INTO tenant (tenant_id, profile) VALUES (?, ?)"
+                : "UPDATE tenant SET profile = ?, updated_at = now() WHERE tenant_id = ?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            if (change.insert()) {
+                statement.setObject(1, change.tenant());
+                statement.setString(2, change.profile().wireName());
+            } else {
+                statement.setString(1, change.profile().wireName());
+                statement.setObject(2, change.tenant());
+            }
+            statement.executeUpdate();
+        }
+    }
+
+    private static void writeClient(Connection connection, ClientChange change) throws SQLException {
+        List<String> assignments = new ArrayList<>();
+        List<Object> values = new ArrayList<>();
+        if (change.senderConstraint().stated()) {
+            assignments.add("sender_constraint = ?");
+            values.add(change.senderConstraint().value().wireName());
+        }
+        if (change.userAudiences().stated()) {
+            assignments.add("user_audiences = ?");
+            values.add(String.join(" ", change.userAudiences().value()));
+        }
+        if (change.resourceIdentifier().stated()) {
+            assignments.add("resource_identifier = ?");
+            values.add(change.resourceIdentifier().value());
+        }
+        if (change.grantsValidAfter().stated()) {
+            assignments.add("grants_valid_after = ?");
+            values.add(change.grantsValidAfter().value() == null
+                    ? null : Timestamp.from(change.grantsValidAfter().value()));
+        }
+        bind(connection, change.client().tenant());
+        String sql = "UPDATE oauth_client SET " + String.join(", ", assignments)
+                + " WHERE tenant_id = ? AND baseline_id = ? AND client_key = ?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            int index = 1;
+            for (Object value : values) {
+                statement.setObject(index++, value);
+            }
+            statement.setObject(index++, change.client().tenant());
+            statement.setObject(index++, change.client().baseline());
+            statement.setString(index, change.client().clientId());
+            statement.executeUpdate();
+        }
+    }
+
+    private static void writeRevision(Connection connection, long revision) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(
+                "INSERT INTO security_declaration_state (revision) VALUES (?)"
+                        + " ON CONFLICT (singleton) DO UPDATE SET revision = EXCLUDED.revision, applied_at = now()")) {
+            statement.setLong(1, revision);
+            statement.executeUpdate();
+        }
+    }
+
+    /** Binds the tenant for the rest of the transaction, as the application does for a request. */
+    private static void bind(Connection connection, UUID tenant) throws SQLException {
+        try (PreparedStatement scope = connection.prepareStatement("SELECT set_config('app.tenant_id', ?, true)")) {
+            scope.setString(1, tenant.toString());
+            scope.execute();
+        }
+    }
+
+    /** Reads under the administrative role; the revision row is locked for the length of the step. */
+    private static final class JdbcStore implements Store {
+
+        private final Connection connection;
+
+        JdbcStore(Connection connection) {
+            this.connection = connection;
+        }
+
+        @Override
+        public OptionalLong revision() {
+            return query("SELECT revision FROM security_declaration_state FOR UPDATE", List.of(),
+                    row -> row.getLong(1)).map(OptionalLong::of).orElse(OptionalLong.empty());
+        }
+
+        @Override
+        public Optional<SecurityProfile> profile(UUID tenant) {
+            return query("SELECT profile FROM tenant WHERE tenant_id = ?", List.of(tenant),
+                    row -> SecurityProfile.fromWireName(row.getString(1)));
+        }
+
+        @Override
+        public Optional<StoredClient> client(UUID tenant, UUID baseline, String clientId) {
+            try {
+                bind(connection, tenant);
+            } catch (SQLException e) {
+                throw new IllegalStateException("security declaration: binding the tenant failed", e);
+            }
+            return query("SELECT client_type, auth_method, sender_constraint, user_audiences, resource_identifier,"
+                            + " grants_valid_after FROM oauth_client"
+                            + " WHERE tenant_id = ? AND baseline_id = ? AND client_key = ? FOR UPDATE",
+                    List.of(tenant, baseline, clientId), row -> new StoredClient(
+                            "PUBLIC".equals(row.getString(1)),
+                            row.getString(2) == null ? null : ClientAuthMethod.valueOf(row.getString(2)),
+                            SenderConstraint.fromWireName(row.getString(3)),
+                            row.getString(4).isBlank() ? List.of() : Arrays.asList(row.getString(4).split("\\s+")),
+                            row.getString(5),
+                            row.getTimestamp(6) == null ? null : row.getTimestamp(6).toInstant()));
+        }
+
+        private <T> Optional<T> query(String sql, List<Object> parameters, RowMapper<T> mapper) {
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                for (int i = 0; i < parameters.size(); i++) {
+                    statement.setObject(i + 1, parameters.get(i));
+                }
+                try (ResultSet row = statement.executeQuery()) {
+                    return row.next() ? Optional.ofNullable(mapper.map(row)) : Optional.empty();
+                }
+            } catch (SQLException e) {
+                throw new IllegalStateException("security declaration: reading the stored state failed", e);
+            }
+        }
+    }
+
+    @FunctionalInterface
+    private interface RowMapper<T> {
+        T map(ResultSet row) throws SQLException;
+    }
+}

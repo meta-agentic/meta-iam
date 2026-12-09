@@ -2,6 +2,7 @@ package dev.tessera.iam.domain.client;
 
 import dev.tessera.iam.domain.client.grant.GrantType;
 import dev.tessera.iam.domain.tenancy.RealmKey;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -29,6 +30,8 @@ import java.util.Set;
  * @param userAudiences the resources a token issued for a person may name (ADR-IAM-009 D3); each
  *                      an absolute URI with no fragment (never {@code null}, may be empty: such a
  *                      client obtains no token for a person)
+ * @param grantsValidAfter a family created before this time is refused at refresh
+ *                      (ADR-IAM-009 D5), or {@code null} for none
  */
 public record PublicClient(
         ClientId id,
@@ -38,7 +41,22 @@ public record PublicClient(
         Set<String> postLogoutRedirectUris,
         SignInTheme signInTheme,
         Set<String> userScopes,
-        Set<String> userAudiences) implements Client {
+        Set<String> userAudiences,
+        Instant grantsValidAfter) implements Client {
+
+    /** A client with no {@code grants_valid_after}: no family is refused on that ground. */
+    public PublicClient(
+            ClientId id,
+            RealmKey realm,
+            Set<GrantType> allowedGrants,
+            Set<String> redirectUris,
+            Set<String> postLogoutRedirectUris,
+            SignInTheme signInTheme,
+            Set<String> userScopes,
+            Set<String> userAudiences) {
+        this(id, realm, allowedGrants, redirectUris, postLogoutRedirectUris, signInTheme, userScopes,
+                userAudiences, null);
+    }
 
     /** A client with no resource registered for tokens issued for a person. */
     public PublicClient(

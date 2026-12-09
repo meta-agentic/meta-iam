@@ -3,6 +3,11 @@ package dev.tessera.iam.adapter.persistence.tenancy;
 import io.quarkus.flyway.FlywayConfigurationCustomizer;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Policy;
+import dev.tessera.iam.domain.tenancy.SecurityProfile;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
@@ -31,8 +36,15 @@ import org.jboss.logging.Logger;
  * <p>What it registers: every tenant in {@code iam.tenancy.registered-tenants}, and the deployment's
  * fixed tenant ({@code iam.tenancy.fixed-tenant}) in single-tenant mode, since that deployment serves
  * exactly that tenant. A new tenant is registered at the {@code standard} profile and active. A tenant
- * already registered is left as it is: this step never changes a profile or a status. A value that
- * is not a UUID fails startup, so a typo never leaves a tenant silently unregistered.
+ * already registered is left as it is by this part: it never changes a profile or a status. A value
+ * that is not a UUID fails startup, so a typo never leaves a tenant silently unregistered.
+ *
+ * <p>The same step applies the operator's security declaration, when {@code iam.security.declaration-file}
+ * names one (ADR-IAM-009 D5, {@link SecurityDeclaration}): the only writer of a tenant's profile
+ * after registration and of a client's {@code sender_constraint}, {@code user_audiences},
+ * {@code resource_identifier} and {@code grants_valid_after}. It runs after the registration above,
+ * so a tenant listed there can be declared in the same start, and there is no network endpoint for
+ * it. A refused value fails startup.
  */
 @ApplicationScoped
 public class TenantRegistration implements FlywayConfigurationCustomizer {
@@ -50,11 +62,34 @@ public class TenantRegistration implements FlywayConfigurationCustomizer {
     @ConfigProperty(name = "iam.tenancy.fixed-tenant")
     Optional<String> fixedTenant;
 
+    @Inject
+    @ConfigProperty(name = "iam.security.declaration-file")
+    Optional<String> declarationFile;
+
+    @Inject
+    @ConfigProperty(name = "iam.security.minimum-profile", defaultValue = "standard")
+    String minimumProfile;
+
+    @Inject
+    @ConfigProperty(name = "iam.security.allow-unbound-clients", defaultValue = "false")
+    boolean allowUnboundClients;
+
+    @Inject
+    @ConfigProperty(name = "iam.client-certificate.trust-header", defaultValue = "false")
+    boolean trustCertificateHeader;
+
+    @Inject
+    @ConfigProperty(name = "iam.oidc.issuer")
+    Optional<String> issuer;
+
     @Override
     public void customize(FluentConfiguration configuration) {
         Set<UUID> declared = declaredTenants(registeredTenants, fixedTenant);
+        Optional<SecurityDeclaration> declaration = readDeclaration(declarationFile, fixedTenant);
+        Policy policy = new Policy(parseMinimum(minimumProfile), allowUnboundClients,
+                trustCertificateHeader && fixed(fixedTenant).isEmpty(), issuer.map(String::trim).orElse(""));
         List<Callback> callbacks = new ArrayList<>(List.of(configuration.getCallbacks()));
-        callbacks.add(new RegisterAfterMigrate(declared));
+        callbacks.add(new RegisterAfterMigrate(declared, declaration, policy));
         configuration.callbacks(callbacks.toArray(Callback[]::new));
     }
 
@@ -75,6 +110,35 @@ public class TenantRegistration implements FlywayConfigurationCustomizer {
         return tenants;
     }
 
+    private static Optional<UUID> fixed(Optional<String> fixedTenant) {
+        return fixedTenant.map(String::trim).filter(value -> !value.isEmpty())
+                .map(value -> parse(value, "iam.tenancy.fixed-tenant"));
+    }
+
+    private static SecurityProfile parseMinimum(String value) {
+        try {
+            return SecurityProfile.fromWireName(value.trim());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("iam.security.minimum-profile must be a known profile, got: " + value, e);
+        }
+    }
+
+    /**
+     * Reads and parses the declaration file at startup, before anything runs, so a malformed one
+     * fails startup whatever the database holds.
+     *
+     * @throws IllegalStateException if the file cannot be read or is malformed
+     */
+    static Optional<SecurityDeclaration> readDeclaration(Optional<String> file, Optional<String> fixedTenant) {
+        return file.map(String::trim).filter(path -> !path.isEmpty()).map(path -> {
+            try {
+                return SecurityDeclaration.parse(Files.readString(Path.of(path)), fixed(fixedTenant));
+            } catch (IOException e) {
+                throw new IllegalStateException("security declaration: cannot read " + path, e);
+            }
+        });
+    }
+
     private static UUID parse(String value, String property) {
         try {
             return UUID.fromString(value);
@@ -83,18 +147,22 @@ public class TenantRegistration implements FlywayConfigurationCustomizer {
         }
     }
 
-    /** Inserts each declared tenant that is not registered yet, after every migration run. */
+    /** Registers the declared tenants and applies the security declaration, after every migration run. */
     static final class RegisterAfterMigrate implements Callback {
 
         private final Set<UUID> tenants;
+        private final Optional<SecurityDeclaration> declaration;
+        private final Policy policy;
 
-        RegisterAfterMigrate(Set<UUID> tenants) {
+        RegisterAfterMigrate(Set<UUID> tenants, Optional<SecurityDeclaration> declaration, Policy policy) {
             this.tenants = Set.copyOf(tenants);
+            this.declaration = declaration;
+            this.policy = policy;
         }
 
         @Override
         public boolean supports(Event event, Context context) {
-            return event == Event.AFTER_MIGRATE && !tenants.isEmpty();
+            return event == Event.AFTER_MIGRATE && (!tenants.isEmpty() || declaration.isPresent());
         }
 
         @Override
@@ -105,6 +173,8 @@ public class TenantRegistration implements FlywayConfigurationCustomizer {
         @Override
         public void handle(Event event, Context context) {
             register(context.getConnection(), tenants);
+            declaration.ifPresent(declared ->
+                    SecurityDeclarationWriter.apply(context.getConnection(), declared, policy));
         }
 
         @Override

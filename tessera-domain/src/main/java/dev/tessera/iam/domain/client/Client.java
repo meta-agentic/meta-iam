@@ -2,6 +2,7 @@ package dev.tessera.iam.domain.client;
 
 import dev.tessera.iam.domain.client.grant.GrantType;
 import dev.tessera.iam.domain.tenancy.RealmKey;
+import java.time.Instant;
 import java.util.Set;
 
 /**
@@ -107,4 +108,16 @@ public sealed interface Client permits ConfidentialClient, PublicClient {
      * @return the registered mode; {@link SenderConstraint#DPOP} for every public client
      */
     SenderConstraint senderConstraint();
+
+    /**
+     * The earliest creation time a refresh family may have to still be honoured
+     * ({@code oauth_client.grants_valid_after}, ADR-IAM-009 D5): a family created before it is
+     * refused at refresh. It is how an operator revokes every grant of one client without a
+     * network endpoint.
+     *
+     * @return the time, or {@code null} when no family is refused on this ground
+     */
+    default Instant grantsValidAfter() {
+        return null;
+    }
 }

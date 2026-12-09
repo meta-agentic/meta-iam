@@ -52,6 +52,29 @@ class OAuthClientMapperTest {
     }
 
     @Test
+    @DisplayName("a stored grants_valid_after reaches a confidential client")
+    void mapsGrantsValidAfterOnConfidential() {
+        OAuthClientEntity e = entity(ClientType.CONFIDENTIAL, "CLIENT_SECRET_BASIC", "authorization_code");
+        e.grantsValidAfter = Instant.parse("2026-12-09T08:00:00Z");
+        assertThat(OAuthClientMapper.toDomain(e).grantsValidAfter()).isEqualTo(e.grantsValidAfter);
+    }
+
+    @Test
+    @DisplayName("a stored grants_valid_after reaches a public client")
+    void mapsGrantsValidAfterOnPublic() {
+        OAuthClientEntity e = entity(ClientType.PUBLIC, null, "authorization_code");
+        e.grantsValidAfter = Instant.parse("2026-12-09T08:00:00Z");
+        assertThat(OAuthClientMapper.toDomain(e).grantsValidAfter()).isEqualTo(e.grantsValidAfter);
+    }
+
+    @Test
+    @DisplayName("no stored grants_valid_after is none on the client")
+    void noGrantsValidAfterIsNull() {
+        assertThat(OAuthClientMapper.toDomain(entity(ClientType.PUBLIC, null, "authorization_code"))
+                .grantsValidAfter()).isNull();
+    }
+
+    @Test
     @DisplayName("public entity maps to a PublicClient")
     void mapsPublic() {
         Client client = OAuthClientMapper.toDomain(entity(ClientType.PUBLIC, null, "authorization_code"));

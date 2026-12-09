@@ -158,6 +158,14 @@ public class OAuthClientEntity extends PanacheEntityBase {
     @Column(name = "sender_constraint", nullable = false, length = 8)
     public String senderConstraint;
 
+    /**
+     * A refresh family created before this time is refused (ADR-IAM-009 D5); {@code null} for none.
+     * Read-only here: only the operator's declaration writes it, as the administrative role, so an
+     * entity flush by the application can never write back a stale value.
+     */
+    @Column(name = "grants_valid_after", insertable = false, updatable = false)
+    public Instant grantsValidAfter;
+
     /** Creation instant (UTC). */
     @Column(name = "created_at", nullable = false, updatable = false)
     public Instant createdAt;

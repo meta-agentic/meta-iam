@@ -2,6 +2,7 @@ package dev.tessera.iam.domain.client;
 
 import dev.tessera.iam.domain.client.grant.GrantType;
 import dev.tessera.iam.domain.tenancy.RealmKey;
+import java.time.Instant;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -45,6 +46,8 @@ import java.util.Set;
  * @param senderConstraint how its tokens are bound (ADR-IAM-009 D1); one its authentication
  *                      method permits ({@link SenderConstraint#permits(ClientAuthMethod)}), never
  *                      {@code null}
+ * @param grantsValidAfter a family created before this time is refused at refresh
+ *                      (ADR-IAM-009 D5), or {@code null} for none
  */
 public record ConfidentialClient(
         ClientId id,
@@ -60,7 +63,29 @@ public record ConfidentialClient(
         Set<String> userScopes,
         Set<String> userAudiences,
         String resourceIdentifier,
-        SenderConstraint senderConstraint) implements Client {
+        SenderConstraint senderConstraint,
+        Instant grantsValidAfter) implements Client {
+
+    /** A client with no {@code grants_valid_after}: no family is refused on that ground. */
+    public ConfidentialClient(
+            ClientId id,
+            RealmKey realm,
+            Set<GrantType> allowedGrants,
+            ClientAuthMethod authMethod,
+            Set<String> redirectUris,
+            Set<String> allowedScopes,
+            Set<String> audiences,
+            List<String> roles,
+            Set<String> postLogoutRedirectUris,
+            SignInTheme signInTheme,
+            Set<String> userScopes,
+            Set<String> userAudiences,
+            String resourceIdentifier,
+            SenderConstraint senderConstraint) {
+        this(id, realm, allowedGrants, authMethod, redirectUris, allowedScopes, audiences, roles,
+                postLogoutRedirectUris, signInTheme, userScopes, userAudiences, resourceIdentifier,
+                senderConstraint, null);
+    }
 
     public ConfidentialClient {
         if (id == null) {
