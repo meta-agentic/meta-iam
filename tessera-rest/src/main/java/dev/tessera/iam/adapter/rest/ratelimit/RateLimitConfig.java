@@ -12,7 +12,10 @@ import io.smallrye.config.WithDefault;
 @ConfigMapping(prefix = "iam.ratelimit")
 public interface RateLimitConfig {
 
-    /** Master switch. When {@code false}, the filter and the credential lockout are no-ops. */
+    /**
+     * Master switch. When {@code false}, the filter and the credential lockout are no-ops; the size
+     * cap on a form {@code POST /authorize} ({@link #authorizeFormMaxBytes()}) still applies.
+     */
     @WithDefault("true")
     boolean enabled();
 
@@ -41,6 +44,16 @@ public interface RateLimitConfig {
     /** {@code /authorize} sustained rate (tokens replenished per minute). */
     @WithDefault("60")
     int authorizeRefillPerMinute();
+
+    /**
+     * The largest form body, in bytes, a {@code POST /authorize} may declare. The body is read before
+     * the per-client bucket is chosen (its {@code client_id} is in it), so it is bounded here, from
+     * the declared {@code Content-Length}, before a byte of it is read: a larger one is refused with
+     * {@code 413}, and one that declares no length with {@code 411}. Applies whether or not the
+     * limiter is enabled.
+     */
+    @WithDefault("8192")
+    long authorizeFormMaxBytes();
 
     /**
      * Failure-budget burst for the credential path: how many wrong secrets one

@@ -120,8 +120,11 @@ Accumulating toward the first release, `26.1.0 "Andromeda"`.
   from the body only. The form post is a top-level navigation, not a CORS request, so a relying
   party sends it from a page on its own origin without being listed in `TESSERA_CORS_ORIGINS`; the
   response still carries no `Access-Control-*` header, a preflight to `/authorize` is still refused,
-  a `POST` of any other media type is still checked, and the framing headers are kept. Its rate
-  limit is the per-IP backstop.
+  a `POST` of any other media type is still checked, and the framing headers are kept. Its
+  `client_id` is read from the form and spends the per-client bucket a `GET` with that `client_id`
+  spends, beside the per-IP backstop; the body is bounded before it is read
+  (`iam.ratelimit.authorize-form-max-bytes`, 8192 by default: larger is `413`, no declared length
+  is `411`).
 - **The default issuer names the default listener.** With `TESSERA_OIDC_ISSUER` unset the issuer
   is `http://localhost:` followed by `quarkus.http.port` (8090), where it was `http://localhost:8080`
   while the server listened on 8090.

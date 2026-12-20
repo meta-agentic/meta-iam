@@ -250,4 +250,19 @@ class AuthorizePostFlowTest extends AuthorizationCodeFlowSupport {
                 .then().statusCode(415)
                 .header("Location", nullValue());
     }
+
+    @Test
+    @DisplayName("the body is bounded with the limiter off too: one declared above the cap is refused with 413")
+    void oversizedBodyIsRefusedWithTheLimiterOff() {
+        Map<String, String> request = params(FakeClientRepository.PUBLIC_CLIENT_ID, REDIRECT_URI, "openid",
+                "state", s256(newVerifier()));
+        for (int i = 1; i <= 5; i++) {
+            request.put("x" + i, "a".repeat(1700));
+        }
+        post(request, "user-sub-post")
+                .then().statusCode(413)
+                .contentType("application/problem+json")
+                .body("detail", equalTo("The request body is larger than 8192 bytes."))
+                .header("Location", nullValue());
+    }
 }

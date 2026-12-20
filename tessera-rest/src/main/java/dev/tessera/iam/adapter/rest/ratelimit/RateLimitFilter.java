@@ -7,9 +7,12 @@ import dev.tessera.iam.adapter.rest.tenancy.TenantContext;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.HttpMethod;
 import jakarta.ws.rs.Priorities;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerRequestFilter;
+import jakarta.ws.rs.core.HttpHeaders;
+import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.ext.Provider;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -30,8 +33,12 @@ import java.util.UUID;
  * when present (RFC 6749 §2.3.1's preferred path) — the body {@code client_id} is deliberately not
  * read, because consuming the entity stream in a filter breaks form parsing; that case is covered
  * by the credential-lockout tier instead. {@code /authorize} keys on the query {@code client_id}
- * plus a coarse per-IP backstop; a form-encoded {@code POST /authorize} carries its {@code client_id}
- * in the body, which is not read here for the same reason, so it is held by the per-IP backstop.
+ * plus a coarse per-IP backstop. A form-encoded {@code POST /authorize} carries its {@code client_id}
+ * in the body, which is not read here: this filter bounds the body before anything reads it (a
+ * declared length above {@code iam.ratelimit.authorize-form-max-bytes} is {@code 413}, no declared
+ * length is {@code 411}, whether or not the limiter is enabled) and spends the per-IP backstop, and
+ * {@link FormClientRateLimitFilter}, which runs once the endpoint's form is read, spends the same
+ * per-client bucket a {@code GET} spends. The query string of a {@code POST} is never read.
  *
  * <p><strong>Source IP is best-effort.</strong> {@code quarkus.http.proxy.trusted-proxies} is not
  * enabled, so {@code X-Forwarded-For} is spoofable by anything reaching the HTTP port. IP is
@@ -65,6 +72,15 @@ public class RateLimitFilter implements ContainerRequestFilter {
     @Override
     public void filter(ContainerRequestContext request) {
         RateLimitConfig config = configInstance.get();
+        boolean authorizePost = isAuthorizePost(request);
+        if (authorizePost) {
+            Response refused = boundedForm(request.getHeaderString(HttpHeaders.CONTENT_LENGTH),
+                    config.authorizeFormMaxBytes());
+            if (refused != null) {
+                request.abortWith(refused);
+                return;
+            }
+        }
         if (!config.enabled()) {
             return;
         }
@@ -87,7 +103,11 @@ public class RateLimitFilter implements ContainerRequestFilter {
             buckets.add(new Bucket(
                     new RateLimitKey(Surface.LOGIN, tenant, "ip:" + ip), authorizePolicy(config)));
         } else {
-            String clientId = request.getUriInfo().getQueryParameters().getFirst("client_id");
+            // A POST /authorize is keyed on its form's client_id by FormClientRateLimitFilter, once
+            // the form is read; its query string is not part of the request.
+            String clientId = authorizePost
+                    ? null
+                    : request.getUriInfo().getQueryParameters().getFirst("client_id");
             RateLimitPolicy authorizePolicy = authorizePolicy(config);
             if (clientId != null && !clientId.isBlank()) {
                 buckets.add(new Bucket(
@@ -117,6 +137,37 @@ public class RateLimitFilter implements ContainerRequestFilter {
                 && "token".equals(segments.get(segments.size() - 1).getPath());
     }
 
+    /** True iff the request is a {@code POST} to the authorization endpoint (exact last segment). */
+    private static boolean isAuthorizePost(ContainerRequestContext request) {
+        var segments = request.getUriInfo().getPathSegments();
+        return HttpMethod.POST.equals(request.getMethod())
+                && !segments.isEmpty()
+                && "authorize".equals(segments.get(segments.size() - 1).getPath());
+    }
+
+    /**
+     * The refusal of a body the filter will not let be read, or {@code null} to read it.
+     *
+     * @param contentLength the request's {@code Content-Length}, or {@code null}
+     * @param maxBytes      the largest body allowed
+     * @return {@code 411} with no valid declared length, {@code 413} above {@code maxBytes}, else {@code null}
+     */
+    static Response boundedForm(String contentLength, long maxBytes) {
+        if (contentLength == null || contentLength.isBlank()) {
+            return ProblemResponse.lengthRequired();
+        }
+        long declared;
+        try {
+            declared = Long.parseLong(contentLength.trim());
+        } catch (NumberFormatException notALength) {
+            return ProblemResponse.lengthRequired();
+        }
+        if (declared < 0) {
+            return ProblemResponse.lengthRequired();
+        }
+        return declared > maxBytes ? ProblemResponse.contentTooLarge(maxBytes) : null;
+    }
+
     /** True iff the request targets the login endpoint or the hosted sign-in page, which
      *  verifies the same credential. Matches the exact last path segment. */
     private boolean isLogin(ContainerRequestContext request) {
@@ -132,7 +183,7 @@ public class RateLimitFilter implements ContainerRequestFilter {
         return new RateLimitPolicy(config.tokenCapacity(), config.tokenRefillPerMinute() / 60.0);
     }
 
-    private static RateLimitPolicy authorizePolicy(RateLimitConfig config) {
+    static RateLimitPolicy authorizePolicy(RateLimitConfig config) {
         return new RateLimitPolicy(
                 config.authorizeCapacity(), config.authorizeRefillPerMinute() / 60.0);
     }
