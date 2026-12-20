@@ -1,16 +1,22 @@
 package dev.tessera.iam.adapter.persistence.tenancy;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclaration.ClientEntry;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclaration.Registration;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclaration.Stated;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclaration.TenantEntry;
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ResourceIndicators;
 import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -24,9 +30,17 @@ import java.util.UUID;
  * so startup fails. Every refusal of the write path is here, so a refused value fails startup before
  * any row changes.
  *
- * <p>A lower revision than the stored one plans nothing. A declared client that does not exist is a
- * warning and writes nothing: this writer updates a client, it never creates one. A column is
- * written only when its stated value differs from the stored one.
+ * <p>A lower revision than the stored one plans nothing. A column is written only when its stated
+ * value differs from the stored one.
+ *
+ * <p>A declared client that does not exist is created when its entry states a registration (ADR-IAM-009
+ * D5, "Creating a client"): a confidential client in a registered tenant, for {@code client_credentials},
+ * authenticating by {@code private_key_jwt} with its declared key set or by {@code workload_identity}
+ * with its declared issuer and subject, never by a secret, with a sender constraint the declaration
+ * chose. The same refusals apply as to an update. One that does not exist and states no registration
+ * is a warning and writes nothing, so a declaration can name a client that first boot creates later.
+ * A declared client that exists is updated only in the columns above: a registration value stated
+ * for it must equal the stored one, or startup fails, because the declaration never replaces a client.
  */
 final class SecurityDeclarationPlanner {
 
@@ -60,10 +74,31 @@ final class SecurityDeclarationPlanner {
     record Applied(long revision, String digest) {
     }
 
+    /** The grants a created client may be registered for: what the declaration can configure completely. */
+    private static final Set<String> DECLARABLE_GRANTS = Set.of("client_credentials");
+
+    /** Members of a JWK that carry private or symmetric key material (RFC 7518 §6.2.2, §6.3.2, §6.4.1). */
+    private static final Set<String> PRIVATE_KEY_MEMBERS = Set.of("d", "p", "q", "dp", "dq", "qi", "oth", "k");
+
+    /** The bounds the database's {@code CHECK} constraints set (V9, V10). */
+    private static final int MAX_JWKS_BYTES = 16384;
+    private static final int MAX_JWKS_KEYS = 10;
+    private static final int MAX_ASSERTION_LENGTH = 512;
+
     /** The columns of a stored client the declaration reads. */
     record StoredClient(
             boolean publicClient, ClientAuthMethod authMethod, SenderConstraint senderConstraint,
-            List<String> userAudiences, String resourceIdentifier, Instant grantsValidAfter) {
+            List<String> userAudiences, String resourceIdentifier, Instant grantsValidAfter,
+            Registered registered) {
+    }
+
+    /**
+     * The registration of a stored client, compared with a registration the declaration states for it.
+     * {@code jwks} is the stored JSON text; lists are empty when none is stored.
+     */
+    record Registered(
+            List<String> grants, List<String> scopes, List<String> audiences,
+            String assertionIssuer, String assertionSubject, String jwks) {
     }
 
     /** A tenant row to insert (when {@code insert}) or whose profile to update. */
@@ -81,6 +116,18 @@ final class SecurityDeclarationPlanner {
         }
     }
 
+    /**
+     * A client to create, with every value checked. Lists are empty when none was declared, and
+     * {@code jwks}, {@code assertionIssuer} and {@code assertionSubject} are {@code null} unless the
+     * authentication method needs them.
+     */
+    record ClientCreation(
+            ClientEntry client, ClientAuthMethod authMethod, SenderConstraint senderConstraint,
+            List<String> grants, List<String> scopes, List<String> audiences,
+            String assertionIssuer, String assertionSubject, String jwks,
+            List<String> userAudiences, String resourceIdentifier, Instant grantsValidAfter) {
+    }
+
     /** A line to log: at warning level when {@code warning}. Never carries a secret. */
     record Event(boolean warning, String message) {
     }
@@ -90,9 +137,11 @@ final class SecurityDeclarationPlanner {
      * @param digest   the digest of the content applied under it
      * @param tenants  the registry changes
      * @param clients  the client changes
+     * @param creations the clients to create
      * @param events   what to log
      */
-    record Plan(OptionalLong revision, String digest, List<TenantChange> tenants, List<ClientChange> clients, List<Event> events) {
+    record Plan(OptionalLong revision, String digest, List<TenantChange> tenants, List<ClientChange> clients,
+            List<ClientCreation> creations, List<Event> events) {
 
         boolean appliesNothing() {
             return revision.isEmpty();
@@ -107,7 +156,7 @@ final class SecurityDeclarationPlanner {
     static Plan plan(SecurityDeclaration declaration, Policy policy, Store store) {
         Applied stored = store.applied();
         if (stored.revision() > declaration.revision()) {
-            return new Plan(OptionalLong.empty(), null, List.of(), List.of(), List.of(new Event(true,
+            return new Plan(OptionalLong.empty(), null, List.of(), List.of(), List.of(), List.of(new Event(true,
                     "security declaration: revision " + declaration.revision() + " is lower than the revision "
                             + stored.revision() + " already applied; nothing written")));
         }
@@ -123,11 +172,23 @@ final class SecurityDeclarationPlanner {
                 .map(entry -> tenantChange(entry, policy, store, events, after))
                 .flatMap(Optional::stream)
                 .toList();
-        List<ClientChange> clients = declaration.clients().stream()
-                .map(entry -> clientChange(entry, policy, store, events, after))
-                .flatMap(Optional::stream)
-                .toList();
-        return new Plan(OptionalLong.of(declaration.revision()), digest, tenants, clients, List.copyOf(events));
+        List<ClientChange> clients = new ArrayList<>();
+        List<ClientCreation> creations = new ArrayList<>();
+        for (ClientEntry entry : declaration.clients()) {
+            checkResources(entry, policy);
+            checkRegistration(entry, policy);
+            Optional<StoredClient> found = store.client(entry.tenant(), entry.baseline(), entry.clientId());
+            if (found.isPresent()) {
+                clientChange(entry, found.get(), policy, store, events, after).ifPresent(clients::add);
+            } else if (entry.registration().isEmpty()) {
+                events.add(new Event(true, "security declaration: no " + entry.describe()
+                        + " and no registration to create it; nothing set"));
+            } else {
+                creations.add(creation(entry, policy, store, events, after));
+            }
+        }
+        return new Plan(OptionalLong.of(declaration.revision()), digest, tenants, List.copyOf(clients),
+                List.copyOf(creations), List.copyOf(events));
     }
 
     private static Optional<TenantChange> tenantChange(
@@ -157,19 +218,14 @@ final class SecurityDeclarationPlanner {
         return Optional.of(new TenantChange(entry.tenant(), declared, false));
     }
 
-    private static Optional<ClientChange> clientChange(
-            ClientEntry entry, Policy policy, Store store, List<Event> events, Map<UUID, SecurityProfile> after) {
-        checkResources(entry, policy);
-        Optional<StoredClient> found = store.client(entry.tenant(), entry.baseline(), entry.clientId());
-        if (found.isEmpty()) {
-            events.add(new Event(true, "security declaration: no " + entry.describe() + "; nothing set"));
-            return Optional.empty();
-        }
-        StoredClient stored = found.get();
+    private static Optional<ClientChange> clientChange(ClientEntry entry, StoredClient stored, Policy policy,
+            Store store, List<Event> events, Map<UUID, SecurityProfile> after) {
+        requireSameRegistration(entry, stored);
         SecurityProfile profile = after.getOrDefault(entry.tenant(),
                 store.profile(entry.tenant()).orElse(SecurityProfile.STANDARD));
         if (entry.senderConstraint().stated()) {
-            checkMode(entry.describe(), entry.senderConstraint().value(), stored, profile, policy);
+            checkMode(entry.describe(), entry.senderConstraint().value(), stored.publicClient(), stored.authMethod(),
+                    profile, policy);
         }
         ClientChange change = new ClientChange(entry,
                 changed(entry.senderConstraint(), stored.senderConstraint()),
@@ -184,6 +240,208 @@ final class SecurityDeclarationPlanner {
         return declared.stated() && !Objects.equals(declared.value(), stored) ? declared : Stated.absent();
     }
 
+    /**
+     * Plans the creation of a client that does not exist: every registration value it needs, checked
+     * with the refusals of an update.
+     */
+    private static ClientCreation creation(ClientEntry entry, Policy policy, Store store, List<Event> events,
+            Map<UUID, SecurityProfile> after) {
+        String who = entry.describe();
+        Registration declared = entry.registration();
+        SecurityProfile profile = Optional.ofNullable(after.get(entry.tenant()))
+                .or(() -> store.profile(entry.tenant()))
+                .orElseThrow(() -> refused(who + ": the tenant is not registered, and a client is created only in a "
+                        + "registered tenant (iam.tenancy.registered-tenants, or the declaration's tenants)"));
+        ClientAuthMethod method = declared.authMethod().value();
+        if (method == null) {
+            throw refused(who + " does not exist and names no auth_method, so it cannot be created");
+        }
+        SenderConstraint mode = entry.senderConstraint().value();
+        if (mode == null) {
+            throw refused(who + " does not exist and names no sender_constraint: a created client's mode is "
+                    + "declared, never defaulted");
+        }
+        List<String> grants = valueOr(declared.grants(), List.of());
+        if (grants.isEmpty()) {
+            throw refused(who + " does not exist and names no grants, so it cannot be created");
+        }
+        String issuer = declared.assertionIssuer().value();
+        String subject = declared.assertionSubject().value();
+        String jwks = declared.jwks().value();
+        if (method == ClientAuthMethod.WORKLOAD_IDENTITY) {
+            if (issuer == null || subject == null) {
+                throw refused(who + ": a workload_identity client is created with its assertion_issuer and "
+                        + "assertion_subject");
+            }
+            if (jwks != null) {
+                throw refused(who + ": a workload_identity client holds no jwks");
+            }
+        } else {
+            if (jwks == null) {
+                throw refused(who + ": a private_key_jwt client is created with its jwks");
+            }
+            if (issuer != null || subject != null) {
+                throw refused(who + ": only a workload_identity client has an assertion_issuer or assertion_subject");
+            }
+        }
+        checkMode(who, mode, false, method, profile, policy);
+        if (mode == SenderConstraint.NONE) {
+            events.add(new Event(true, "security declaration: " + who + " is declared none: its tokens are unbound"));
+        }
+        events.add(new Event(false, "security declaration: " + who + " created, authenticating by "
+                + method.name().toLowerCase(Locale.ROOT) + ", grants " + String.join(",", grants)
+                + ", sender constraint " + mode.wireName()));
+        return new ClientCreation(entry, method, mode, grants, valueOr(declared.scopes(), List.of()),
+                valueOr(declared.audiences(), List.of()), issuer, subject, jwks,
+                valueOr(entry.userAudiences(), List.of()), entry.resourceIdentifier().value(),
+                entry.grantsValidAfter().value());
+    }
+
+    private static <T> T valueOr(Stated<T> stated, T otherwise) {
+        return stated.stated() && stated.value() != null ? stated.value() : otherwise;
+    }
+
+    /**
+     * The refusals of a declared registration that need nothing stored, so a refused value fails
+     * startup whether or not the client exists yet.
+     */
+    private static void checkRegistration(ClientEntry entry, Policy policy) {
+        String who = entry.describe();
+        Registration declared = entry.registration();
+        if (declared.authMethod().stated()) {
+            ClientAuthMethod method = declared.authMethod().value();
+            if (method == null) {
+                throw refused(who + ": auth_method cannot be cleared");
+            }
+            if (method.holdsSecret()) {
+                throw refused(who + ": auth_method " + method.name().toLowerCase(Locale.ROOT)
+                        + " authenticates by a secret, and a secret is never declared");
+            }
+            if (method != ClientAuthMethod.PRIVATE_KEY_JWT && method != ClientAuthMethod.WORKLOAD_IDENTITY) {
+                throw refused(who + ": a declared client authenticates by private_key_jwt or workload_identity");
+            }
+        }
+        if (declared.grants().stated()) {
+            declared.grants().value().forEach(grant -> {
+                if (!DECLARABLE_GRANTS.contains(grant)) {
+                    throw refused(who + ": grants may hold only " + String.join(", ", DECLARABLE_GRANTS)
+                            + ", which a declaration configures completely");
+                }
+            });
+        }
+        if (declared.scopes().stated()) {
+            declared.scopes().value().forEach(scope -> {
+                if (!isScopeToken(scope)) {
+                    throw refused(who + ": scopes holds a value that is not a scope token (RFC 6749 §3.3)");
+                }
+            });
+        }
+        if (declared.audiences().stated()) {
+            declared.audiences().value().forEach(audience -> checkResource(who, "audiences", audience, policy));
+        }
+        checkAssertionValue(who, "assertion_issuer", declared.assertionIssuer());
+        checkAssertionValue(who, "assertion_subject", declared.assertionSubject());
+        if (declared.jwks().stated() && declared.jwks().value() != null) {
+            checkJwks(who, declared.jwks().value());
+        }
+    }
+
+    /** Compared byte for byte with a token's {@code iss} or {@code sub}, so stored exactly as it will be presented (V12). */
+    private static void checkAssertionValue(String who, String column, Stated<String> value) {
+        if (!value.stated() || value.value() == null) {
+            return;
+        }
+        String v = value.value();
+        if (v.isEmpty() || !v.strip().equals(v) || v.length() > MAX_ASSERTION_LENGTH) {
+            throw refused(who + ": " + column + " must be non-empty, without surrounding white space, and at most "
+                    + MAX_ASSERTION_LENGTH + " characters");
+        }
+    }
+
+    /** Public keys only, 1 to 10 of them, at most 16 KiB: what V9's constraint stores. */
+    private static void checkJwks(String who, String jwks) {
+        JsonNode set;
+        try {
+            set = new ObjectMapper().readTree(jwks);
+        } catch (IOException e) {
+            throw refused(who + ": jwks is not valid JSON");
+        }
+        JsonNode keys = set.get("keys");
+        if (jwks.getBytes(StandardCharsets.UTF_8).length > MAX_JWKS_BYTES || keys == null || !keys.isArray()
+                || keys.isEmpty() || keys.size() > MAX_JWKS_KEYS) {
+            throw refused(who + ": jwks must be a JWK Set of 1 to " + MAX_JWKS_KEYS + " keys, at most "
+                    + MAX_JWKS_BYTES + " bytes");
+        }
+        keys.forEach(key -> {
+            if (!key.isObject()) {
+                throw refused(who + ": jwks holds a key that is not a JSON object");
+            }
+            PRIVATE_KEY_MEMBERS.forEach(member -> {
+                if (key.has(member)) {
+                    throw refused(who + ": jwks holds private or symmetric key material; declare public keys only");
+                }
+            });
+        });
+    }
+
+    /** RFC 6749 §3.3: {@code scope-token = 1*( %x21 / %x23-5B / %x5D-7E )}, as the client registry requires. */
+    private static boolean isScopeToken(String scope) {
+        return scope != null && !scope.isEmpty()
+                && scope.chars().allMatch(c -> c == 0x21 || (c >= 0x23 && c <= 0x5B) || (c >= 0x5D && c <= 0x7E));
+    }
+
+    /**
+     * A registration value stated for a client that exists must be the stored one: the declaration
+     * updates such a client within its columns and never replaces it.
+     */
+    private static void requireSameRegistration(ClientEntry entry, StoredClient stored) {
+        Registration declared = entry.registration();
+        Registered registered = stored.registered();
+        List<String> differing = new ArrayList<>();
+        if (declared.authMethod().stated() && declared.authMethod().value() != stored.authMethod()) {
+            differing.add("auth_method");
+        }
+        sameSet(declared.grants(), registered.grants(), "grants", differing);
+        sameSet(declared.scopes(), registered.scopes(), "scopes", differing);
+        sameSet(declared.audiences(), registered.audiences(), "audiences", differing);
+        if (declared.assertionIssuer().stated()
+                && !Objects.equals(declared.assertionIssuer().value(), registered.assertionIssuer())) {
+            differing.add("assertion_issuer");
+        }
+        if (declared.assertionSubject().stated()
+                && !Objects.equals(declared.assertionSubject().value(), registered.assertionSubject())) {
+            differing.add("assertion_subject");
+        }
+        if (declared.jwks().stated() && !sameJson(declared.jwks().value(), registered.jwks())) {
+            differing.add("jwks");
+        }
+        if (!differing.isEmpty()) {
+            throw refused(entry.describe() + " exists, and its " + String.join(", ", differing)
+                    + " differ from the declaration: a client that exists is updated only in sender_constraint, "
+                    + "user_audiences, resource_identifier and grants_valid_after, and never replaced");
+        }
+    }
+
+    private static void sameSet(Stated<List<String>> declared, List<String> stored, String column,
+            List<String> differing) {
+        if (declared.stated() && !Set.copyOf(declared.value()).equals(Set.copyOf(stored))) {
+            differing.add(column);
+        }
+    }
+
+    /** Two JSON texts with the same content, whatever the order of members ({@code jsonb} reorders them). */
+    private static boolean sameJson(String declared, String stored) {
+        if (declared == null || stored == null) {
+            return declared == null && stored == null;
+        }
+        try {
+            ObjectMapper json = new ObjectMapper();
+            return json.readTree(declared).equals(json.readTree(stored));
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     /** The checks that need nothing stored, so a typo fails startup even for a client not created yet. */
     private static void checkResources(ClientEntry entry, Policy policy) {
         String who = entry.describe();
@@ -195,13 +453,13 @@ final class SecurityDeclarationPlanner {
         }
     }
 
-    private static void checkMode(
-            String who, SenderConstraint mode, StoredClient stored, SecurityProfile profile, Policy policy) {
-        if (stored.publicClient() && mode != SenderConstraint.DPOP) {
+    private static void checkMode(String who, SenderConstraint mode, boolean publicClient, ClientAuthMethod authMethod,
+            SecurityProfile profile, Policy policy) {
+        if (publicClient && mode != SenderConstraint.DPOP) {
             throw refused(who + ": a public client is always dpop, not " + mode.wireName());
         }
-        if (!stored.publicClient() && !mode.permits(stored.authMethod())) {
-            throw refused(who + ": a client authenticating by " + stored.authMethod()
+        if (!publicClient && !mode.permits(authMethod)) {
+            throw refused(who + ": a client authenticating by " + authMethod
                     + " may not hold the sender constraint " + mode.wireName());
         }
         if (mode == SenderConstraint.MTLS && !policy.certificatesBelieved()) {

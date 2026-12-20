@@ -4,6 +4,10 @@ import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import java.io.IOException;
@@ -15,28 +19,41 @@ import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.HexFormat;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.StreamSupport;
 
 /**
  * The operator's declaration of a tenant's security profile and of a client's sender constraint,
- * user audiences, resource identifier and {@code grants_valid_after} (ADR-IAM-009 D5), parsed and
- * checked for its shape. Which values are allowed is decided by {@link SecurityDeclarationPlanner}.
+ * user audiences, resource identifier and {@code grants_valid_after} (ADR-IAM-009 D5), and of the
+ * registration of a client it creates, parsed and checked for its shape. Which values are allowed is
+ * decided by {@link SecurityDeclarationPlanner}.
  *
  * <p>A JSON file the operator owns, named by {@code iam.security.declaration-file}:
  * <pre>{"revision": 4,
  *  "tenants": [{"tenant": "&lt;uuid&gt;", "profile": "standard"}],
  *  "clients": [{"tenant": "&lt;uuid&gt;", "baseline": "&lt;uuid&gt;", "client_id": "web",
  *               "sender_constraint": "dpop", "user_audiences": ["https://api.example.com"],
- *               "resource_identifier": null, "grants_valid_after": "2026-12-09T08:00:00Z"}]}</pre>
+ *               "resource_identifier": null, "grants_valid_after": "2026-12-09T08:00:00Z"},
+ *              {"tenant": "&lt;uuid&gt;", "client_id": "gateway", "sender_constraint": "dpop",
+ *               "auth_method": "workload_identity", "grants": ["client_credentials"],
+ *               "scopes": ["orders.read"], "audiences": ["https://orders.example"],
+ *               "assertion_issuer": "https://issuer.example", "assertion_subject": "gateway"}]}</pre>
  * {@code tenant} defaults to the fixed tenant of a single-tenant deployment and {@code baseline} to
  * the zero baseline. Only a stated field writes: an absent field leaves the stored value, an
  * explicit {@code null} clears {@code resource_identifier} and {@code grants_valid_after}, and a list
  * is emptied only by stating it empty. A field this class does not know is an error, so a typo never
  * half-applies.
+ *
+ * <p>The registration fields ({@code auth_method}, {@code grants}, {@code scopes}, {@code audiences},
+ * {@code assertion_issuer}, {@code assertion_subject} and {@code jwks}) describe a client the
+ * declaration creates when it does not exist; on a client that exists they are only compared, never
+ * written. A secret is never declared: a field that would carry one is refused by its name, and its
+ * value is never echoed.
  *
  * @param revision the number the operator raises with each change; a lower one than the stored one writes nothing
  * @param tenants  the tenants whose profile is declared
@@ -48,7 +65,10 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
     private static final Set<String> ROOT_FIELDS = Set.of("revision", "tenants", "clients");
     private static final Set<String> TENANT_FIELDS = Set.of("tenant", "profile");
     private static final Set<String> CLIENT_FIELDS = Set.of("tenant", "baseline", "client_id",
-            "sender_constraint", "user_audiences", "resource_identifier", "grants_valid_after");
+            "sender_constraint", "user_audiences", "resource_identifier", "grants_valid_after",
+            "auth_method", "grants", "scopes", "audiences", "assertion_issuer", "assertion_subject", "jwks");
+    /** Names under which a secret could be declared; each is refused, so a secret never reaches the planner. */
+    private static final Set<String> SECRET_FIELDS = Set.of("secret", "client_secret", "secret_hash", "password");
 
     /** A column the declaration may state: whether it was stated, and the value (possibly {@code null}). */
     record Stated<T>(boolean stated, T value) {
@@ -66,16 +86,61 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
     record TenantEntry(UUID tenant, SecurityProfile profile) {
     }
 
-    /** One client's declared columns, keyed by tenant, baseline and client id. */
+    /**
+     * The registration of a client the declaration creates: how it authenticates, its grants, and
+     * what {@code client_credentials} gives it. Never a secret. {@code jwks} is the declared JWK Set
+     * as canonical JSON (members sorted), so its digest does not depend on the file's formatting.
+     */
+    record Registration(
+            Stated<ClientAuthMethod> authMethod,
+            Stated<List<String>> grants,
+            Stated<List<String>> scopes,
+            Stated<List<String>> audiences,
+            Stated<String> assertionIssuer,
+            Stated<String> assertionSubject,
+            Stated<String> jwks) {
+
+        /** A client entry that registers nothing: it only updates a client that exists. */
+        static final Registration NONE = new Registration(Stated.absent(), Stated.absent(), Stated.absent(),
+                Stated.absent(), Stated.absent(), Stated.absent(), Stated.absent());
+
+        boolean isEmpty() {
+            return equals(NONE);
+        }
+    }
+
+    /** One client's declared columns, keyed by tenant, baseline and client id, and what creates it. */
     record ClientEntry(
             UUID tenant, UUID baseline, String clientId,
             Stated<SenderConstraint> senderConstraint,
             Stated<List<String>> userAudiences,
             Stated<String> resourceIdentifier,
-            Stated<Instant> grantsValidAfter) {
+            Stated<Instant> grantsValidAfter,
+            Registration registration) {
+
+        /** An entry that only updates a client that exists. */
+        ClientEntry(UUID tenant, UUID baseline, String clientId, Stated<SenderConstraint> senderConstraint,
+                Stated<List<String>> userAudiences, Stated<String> resourceIdentifier,
+                Stated<Instant> grantsValidAfter) {
+            this(tenant, baseline, clientId, senderConstraint, userAudiences, resourceIdentifier, grantsValidAfter,
+                    Registration.NONE);
+        }
 
         String describe() {
             return "client " + clientId + " (tenant " + tenant + ", baseline " + baseline + ")";
+        }
+
+        /**
+         * The text the declaration's digest is taken over. An entry that registers nothing reads as it
+         * did before a declaration could create a client, so the digest stored for a file still matches
+         * that file after an upgrade, and its revision is not refused as different content.
+         */
+        @Override
+        public String toString() {
+            String updates = "ClientEntry[tenant=" + tenant + ", baseline=" + baseline + ", clientId=" + clientId
+                    + ", senderConstraint=" + senderConstraint + ", userAudiences=" + userAudiences
+                    + ", resourceIdentifier=" + resourceIdentifier + ", grantsValidAfter=" + grantsValidAfter;
+            return registration.isEmpty() ? updates + "]" : updates + ", registration=" + registration + "]";
         }
     }
 
@@ -115,6 +180,13 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
         requireDistinct(tenants.stream().map(TenantEntry::tenant).toList(), where + ": a tenant is declared twice");
         requireDistinct(clients.stream().map(c -> List.of(c.tenant(), c.baseline(), c.clientId())).toList(),
                 where + ": a client is declared twice");
+        requireDistinct(clients.stream()
+                        .filter(c -> c.registration().assertionIssuer().value() != null
+                                && c.registration().assertionSubject().value() != null)
+                        .map(c -> List.of(c.registration().assertionIssuer().value(),
+                                c.registration().assertionSubject().value()))
+                        .toList(),
+                where + ": one workload identity (assertion_issuer and assertion_subject) is declared for two clients");
         return new SecurityDeclaration(revision.asLong(), tenants, clients);
     }
 
@@ -168,6 +240,12 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
 
     private static ClientEntry clientEntry(JsonNode node, String where, Optional<UUID> fixedTenant) {
         requireObject(node, where);
+        node.fieldNames().forEachRemaining(name -> {
+            if (SECRET_FIELDS.contains(name)) {
+                throw new IllegalStateException(where + " declares a secret (" + name + "): a secret is never "
+                        + "declared; a created client authenticates by a key set or a workload identity");
+            }
+        });
         onlyKnown(node, CLIENT_FIELDS, where);
         UUID tenant = text(node, "tenant", where).map(v -> uuid(v, where + ".tenant")).or(() -> fixedTenant)
                 .orElseThrow(() -> new IllegalStateException(
@@ -181,30 +259,88 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
             throw new IllegalStateException(where + ".sender_constraint cannot be cleared: it is required");
         }
         return new ClientEntry(tenant, baseline, clientId, mode,
-                audiences(node, where),
+                list(node, "user_audiences", where),
                 stated(node, "resource_identifier", where, v -> v),
-                stated(node, "grants_valid_after", where, v -> instant(v, where + ".grants_valid_after")));
+                stated(node, "grants_valid_after", where, v -> instant(v, where + ".grants_valid_after")),
+                registration(node, where));
     }
 
-    private static Stated<List<String>> audiences(JsonNode node, String where) {
-        if (!node.has("user_audiences")) {
+    private static Registration registration(JsonNode node, String where) {
+        return new Registration(
+                stated(node, "auth_method", where, v -> authMethod(v, where + ".auth_method")),
+                list(node, "grants", where),
+                list(node, "scopes", where),
+                list(node, "audiences", where),
+                stated(node, "assertion_issuer", where, v -> v),
+                stated(node, "assertion_subject", where, v -> v),
+                jwks(node, where));
+    }
+
+    /** A JSON array of strings, a repeated value counted once, in the order first given. */
+    private static Stated<List<String>> list(JsonNode node, String field, String where) {
+        if (!node.has(field)) {
             return Stated.absent();
         }
-        JsonNode list = node.get("user_audiences");
+        JsonNode list = node.get(field);
         if (list == null || !list.isArray()) {
-            throw new IllegalStateException(where + ".user_audiences must be an array of strings");
+            throw new IllegalStateException(where + "." + field + " must be an array of strings");
         }
         Set<String> values = new LinkedHashSet<>();
         List<String> ordered = new ArrayList<>();
         list.forEach(item -> {
             if (!item.isTextual()) {
-                throw new IllegalStateException(where + ".user_audiences must be an array of strings");
+                throw new IllegalStateException(where + "." + field + " must be an array of strings");
             }
             if (values.add(item.asText())) {
                 ordered.add(item.asText());
             }
         });
         return Stated.of(List.copyOf(ordered));
+    }
+
+    /** The declared key set, as canonical JSON; what it holds is checked by the planner. */
+    private static Stated<String> jwks(JsonNode node, String where) {
+        if (!node.has("jwks")) {
+            return Stated.absent();
+        }
+        JsonNode jwks = node.get("jwks");
+        if (jwks == null || jwks.isNull()) {
+            return Stated.of(null);
+        }
+        if (!jwks.isObject()) {
+            throw new IllegalStateException(where + ".jwks must be a JWK Set object");
+        }
+        return Stated.of(canonical(jwks).toString());
+    }
+
+    /** The same JSON with every object's members sorted by name, so two equal key sets print the same. */
+    static JsonNode canonical(JsonNode node) {
+        if (node.isObject()) {
+            ObjectNode sorted = JsonNodeFactory.instance.objectNode();
+            Set<String> names = new TreeSet<>();
+            node.fieldNames().forEachRemaining(names::add);
+            names.forEach(name -> sorted.set(name, canonical(node.get(name))));
+            return sorted;
+        }
+        if (node.isArray()) {
+            ArrayNode array = JsonNodeFactory.instance.arrayNode();
+            node.forEach(item -> array.add(canonical(item)));
+            return array;
+        }
+        return node;
+    }
+
+    /**
+     * An authentication method by its lower-case name ({@code private_key_jwt},
+     * {@code workload_identity}, ...). Which of them a created client may have is the planner's refusal.
+     */
+    private static ClientAuthMethod authMethod(String value, String where) {
+        for (ClientAuthMethod method : ClientAuthMethod.values()) {
+            if (method.name().toLowerCase(Locale.ROOT).equals(value)) {
+                return method;
+            }
+        }
+        throw new IllegalStateException(where + " is not a known authentication method: " + value);
     }
 
     private static <T> Stated<T> stated(

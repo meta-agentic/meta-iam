@@ -5,16 +5,27 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import dev.tessera.iam.adapter.persistence.PostgresIamTestResource;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Policy;
+import dev.tessera.iam.application.port.out.ClientKeySourcePort;
+import dev.tessera.iam.application.port.out.ClientRepositoryPort;
+import dev.tessera.iam.domain.client.Client;
+import dev.tessera.iam.domain.client.ClientAuthMethod;
+import dev.tessera.iam.domain.client.ConfidentialClient;
 import dev.tessera.iam.domain.client.SenderConstraint;
+import dev.tessera.iam.domain.client.grant.ClientCredentials;
+import dev.tessera.iam.domain.tenancy.BaselineId;
+import dev.tessera.iam.domain.tenancy.RealmKey;
+import dev.tessera.iam.domain.tenancy.TenantId;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import io.quarkus.test.common.QuarkusTestResource;
 import io.quarkus.test.junit.QuarkusTest;
+import jakarta.inject.Inject;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -391,6 +402,176 @@ class SecurityDeclarationIT {
         applyDeclaration(declaration(1, tenant, "\"sender_constraint\": \"mtls\""));
         assertThat(SenderConstraint.fromWireName(clientColumn(tenant, "sender_constraint")))
                 .isEqualTo(SenderConstraint.MTLS);
+    }
+
+    // ------------------------------------------------------------------ creating a client
+
+    private static final String WORKLOAD_ISSUER = "https://workloads.example";
+
+    /** Registers a tenant and nothing else, as the migration role. */
+    private UUID registeredTenant() throws SQLException {
+        UUID tenant = UUID.randomUUID();
+        try (Connection migrator = migrator()) {
+            execute(migrator, "INSERT INTO tenant (tenant_id) VALUES (?)", tenant);
+            migrator.commit();
+        }
+        return tenant;
+    }
+
+    /** A gateway that authenticates by its platform's workload identity, for client_credentials. */
+    private static String gateway(UUID tenant, String subject) {
+        return "{\"tenant\": \"" + tenant + "\", \"client_id\": \"gateway\", \"sender_constraint\": \"dpop\","
+                + " \"auth_method\": \"workload_identity\", \"grants\": [\"client_credentials\"],"
+                + " \"scopes\": [\"orders.read\", \"orders.write\"], \"audiences\": [\"https://orders.example\"],"
+                + " \"assertion_issuer\": \"" + WORKLOAD_ISSUER + "\", \"assertion_subject\": \"" + subject + "\"}";
+    }
+
+    private static SecurityDeclaration clients(long revision, String... entries) {
+        return SecurityDeclaration.parse("{\"revision\": " + revision + ", \"clients\": ["
+                + String.join(", ", entries) + "]}", Optional.empty());
+    }
+
+    private String gatewayColumn(UUID tenant, String column) throws SQLException {
+        try (Connection migrator = migrator()) {
+            bind(migrator, tenant);
+            return scalar(migrator, "SELECT " + column + "::text FROM oauth_client WHERE client_key = 'gateway'");
+        }
+    }
+
+    /** The history rows of a tenant's clients, without the registration of the tenant itself. */
+    private List<String> clientHistory(UUID tenant) throws SQLException {
+        return history(tenant).stream().filter(row -> !row.startsWith("-.")).toList();
+    }
+
+    private static RealmKey realm(UUID tenant) {
+        return new RealmKey(new TenantId(tenant), new BaselineId(BASELINE));
+    }
+
+    @Inject
+    ClientRepositoryPort clientRepository;
+
+    @Inject
+    ClientKeySourcePort keySource;
+
+    @Test
+    @DisplayName("a declared client that does not exist is created in its realm, with no secret, and its creation is recorded")
+    void creation_createsTheClientAndRecordsIt() throws SQLException {
+        UUID tenant = registeredTenant();
+        String subject = "gateway-" + UUID.randomUUID();
+        applyDeclaration(clients(1, gateway(tenant, subject)));
+
+        assertThat(gatewayColumn(tenant, "client_type")).isEqualTo("CONFIDENTIAL");
+        assertThat(gatewayColumn(tenant, "auth_method")).isEqualTo("WORKLOAD_IDENTITY");
+        assertThat(gatewayColumn(tenant, "allowed_grants")).isEqualTo("client_credentials");
+        assertThat(gatewayColumn(tenant, "allowed_scopes")).isEqualTo("orders.read orders.write");
+        assertThat(gatewayColumn(tenant, "audiences")).isEqualTo("https://orders.example");
+        assertThat(gatewayColumn(tenant, "assertion_issuer")).isEqualTo(WORKLOAD_ISSUER);
+        assertThat(gatewayColumn(tenant, "assertion_subject")).isEqualTo(subject);
+        assertThat(gatewayColumn(tenant, "sender_constraint")).isEqualTo("dpop");
+        assertThat(gatewayColumn(tenant, "baseline_id")).isEqualTo(BASELINE.toString());
+        assertThat(gatewayColumn(tenant, "secret_hash")).isNull();
+        assertThat(gatewayColumn(tenant, "jwks")).isNull();
+        assertThat(gatewayColumn(UUID.randomUUID(), "client_key")).as("invisible from another tenant").isNull();
+        assertThat(history(tenant)).contains("gateway.sender_constraint: ~ -> dpop by iam_migrator");
+    }
+
+    @Test
+    @DisplayName("a created workload-identity client reads back through the registry as a keyless client_credentials client")
+    void creation_readsBackAsAKeylessClient() throws SQLException {
+        UUID tenant = registeredTenant();
+        String subject = "gateway-" + UUID.randomUUID();
+        applyDeclaration(clients(1, gateway(tenant, subject)));
+
+        Client client = clientRepository.findByClientId(realm(tenant), "gateway").await().atMost(Duration.ofSeconds(30));
+        assertThat(client).isInstanceOfSatisfying(ConfidentialClient.class, confidential -> {
+            assertThat(confidential.authMethod()).isEqualTo(ClientAuthMethod.WORKLOAD_IDENTITY);
+            assertThat(confidential.allowedGrants()).hasOnlyElementsOfType(ClientCredentials.class).hasSize(1);
+            assertThat(confidential.allowedScopes()).containsExactly("orders.read", "orders.write");
+            assertThat(confidential.audiences()).containsExactly("https://orders.example");
+            assertThat(confidential.senderConstraint()).isEqualTo(SenderConstraint.DPOP);
+        });
+        assertThat(keySource.trustFor(realm(tenant), client.id()).await().atMost(Duration.ofSeconds(30)))
+                .isEqualTo(ClientKeySourcePort.AssertionTrust.ofIssuer(WORKLOAD_ISSUER, subject));
+    }
+
+    @Test
+    @DisplayName("a created private_key_jwt client holds its declared public key set")
+    void creation_keyedClientHoldsItsKeySet() throws SQLException {
+        UUID tenant = registeredTenant();
+        applyDeclaration(clients(1, "{\"tenant\": \"" + tenant + "\", \"client_id\": \"gateway\","
+                + " \"sender_constraint\": \"dpop\", \"auth_method\": \"private_key_jwt\","
+                + " \"grants\": [\"client_credentials\"], \"jwks\": {\"keys\": [{\"kty\": \"OKP\", \"crv\": \"Ed25519\","
+                + " \"x\": \"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}]}}"));
+        assertThat(gatewayColumn(tenant, "auth_method")).isEqualTo("PRIVATE_KEY_JWT");
+        assertThat(gatewayColumn(tenant, "jwks")).contains("11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo");
+        assertThat(gatewayColumn(tenant, "assertion_issuer")).isNull();
+    }
+
+    @Test
+    @DisplayName("re-applying the same revision writes nothing, and a lower revision writes nothing")
+    void creation_reappliedOrLowerRevision_writesNothing() throws SQLException {
+        UUID tenant = registeredTenant();
+        String subject = "gateway-" + UUID.randomUUID();
+        applyDeclaration(clients(5, gateway(tenant, subject)));
+        List<String> recorded = history(tenant);
+        String id = gatewayColumn(tenant, "id");
+
+        applyDeclaration(clients(5, gateway(tenant, subject)));
+        assertThat(history(tenant)).as("the same revision again records nothing").isEqualTo(recorded);
+        assertThat(gatewayColumn(tenant, "id")).as("the client is not re-created").isEqualTo(id);
+
+        UUID other = registeredTenant();
+        applyDeclaration(clients(4, gateway(other, "lower-" + UUID.randomUUID())));
+        assertThat(gatewayColumn(other, "id")).as("a lower revision creates nothing").isNull();
+        assertThat(clientHistory(other)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("a refused value fails startup and nothing is created, not even the clients before it")
+    void creation_refusedValue_createsNothing() throws SQLException {
+        UUID tenant = registeredTenant();
+        SecurityDeclaration refused = clients(1, gateway(tenant, "gateway-" + UUID.randomUUID()),
+                "{\"tenant\": \"" + tenant + "\", \"client_id\": \"bad\", \"sender_constraint\": \"dpop\","
+                        + " \"auth_method\": \"workload_identity\", \"grants\": [\"client_credentials\"],"
+                        + " \"scopes\": [\"two words\"], \"assertion_issuer\": \"" + WORKLOAD_ISSUER + "\","
+                        + " \"assertion_subject\": \"bad-" + UUID.randomUUID() + "\"}");
+        assertThatThrownBy(() -> applyDeclaration(refused)).isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("scope token");
+        assertThat(gatewayColumn(tenant, "id")).isNull();
+        assertThat(clientHistory(tenant)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("a client is not created in a tenant that is not registered")
+    void creation_inAnUnregisteredTenant_isRefused() {
+        UUID tenant = UUID.randomUUID();
+        assertThatThrownBy(() -> applyDeclaration(clients(1, gateway(tenant, "gateway-" + UUID.randomUUID()))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("not registered");
+    }
+
+    @Test
+    @DisplayName("a workload identity registered in another tenant fails startup, and nothing is created")
+    void creation_duplicateWorkloadIdentity_isRefused() throws SQLException {
+        UUID first = registeredTenant();
+        UUID second = registeredTenant();
+        String subject = "gateway-" + UUID.randomUUID();
+        applyDeclaration(clients(1, gateway(first, subject)));
+        assertThatThrownBy(() -> applyDeclaration(clients(2, gateway(first, subject).replace(first.toString(),
+                second.toString())))).isInstanceOf(IllegalStateException.class)
+                .hasStackTraceContaining("uq_oauth_client_workload_identity");
+        assertThat(gatewayColumn(second, "id")).isNull();
+    }
+
+    @Test
+    @DisplayName("a client that exists is not replaced: a differing registration fails startup and changes nothing")
+    void creation_existingClientIsNeverReplaced() throws SQLException {
+        UUID tenant = registeredTenant();
+        String subject = "gateway-" + UUID.randomUUID();
+        applyDeclaration(clients(1, gateway(tenant, subject)));
+        assertThatThrownBy(() -> applyDeclaration(clients(2, gateway(tenant, subject)
+                .replace("[\"orders.read\", \"orders.write\"]", "[\"orders.admin\"]"))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("never replaced");
+        assertThat(gatewayColumn(tenant, "allowed_scopes")).isEqualTo("orders.read orders.write");
     }
 
     // ------------------------------------------------------------------ the Flyway callback

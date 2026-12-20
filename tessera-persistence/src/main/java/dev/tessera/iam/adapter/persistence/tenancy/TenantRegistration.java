@@ -43,9 +43,10 @@ import org.jboss.logging.Logger;
  * <p>The same step applies the operator's security declaration, when {@code iam.security.declaration-file}
  * names one (ADR-IAM-009 D5, {@link SecurityDeclaration}): the only writer of a tenant's profile
  * after registration and of a client's {@code sender_constraint}, {@code user_audiences},
- * {@code resource_identifier} and {@code grants_valid_after}. It runs after the registration above,
- * so a tenant listed there can be declared in the same start, and there is no network endpoint for
- * it. A refused value fails startup.
+ * {@code resource_identifier} and {@code grants_valid_after}, and it creates a declared client that
+ * does not exist when its entry states a registration. It runs after the registration above, so a
+ * tenant listed there can be declared, and given clients, in the same start, and there is no network
+ * endpoint for it. A refused value fails startup.
  */
 @ApplicationScoped
 public class TenantRegistration implements FlywayConfigurationCustomizer {
