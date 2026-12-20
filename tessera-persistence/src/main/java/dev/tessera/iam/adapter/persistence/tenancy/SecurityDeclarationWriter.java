@@ -2,8 +2,10 @@ package dev.tessera.iam.adapter.persistence.tenancy;
 
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Applied;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.ClientChange;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.ClientCreation;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Plan;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Policy;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Registered;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.StoredClient;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Store;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.TenantChange;
@@ -27,8 +29,9 @@ import org.jboss.logging.Logger;
  * D5): it plans against what is stored, then writes only the planned changes and the revision, and
  * logs each event. It is the only writer of a tenant's profile and of a client's
  * {@code sender_constraint}, {@code user_audiences}, {@code resource_identifier} and
- * {@code grants_valid_after}; the history of those columns is written by trigger (V21), so it
- * does not depend on this class.
+ * {@code grants_valid_after}, and it creates the declared clients that do not exist (ADR-IAM-009 D5,
+ * "Creating a client"); the history of those columns, a creation included, is written by trigger
+ * (V21), so it does not depend on this class.
  *
  * <p>It runs inside the migration's transaction (see {@link TenantRegistration}), so a refusal rolls
  * back everything this step wrote. Each client is read and written with its tenant bound, because
@@ -62,6 +65,9 @@ final class SecurityDeclarationWriter {
             }
             for (TenantChange change : plan.tenants()) {
                 writeTenant(connection, change);
+            }
+            for (ClientCreation creation : plan.creations()) {
+                createClient(connection, creation);
             }
             for (ClientChange change : plan.clients()) {
                 writeClient(connection, change);
@@ -124,6 +130,44 @@ final class SecurityDeclarationWriter {
         }
     }
 
+    /**
+     * Inserts a confidential client with no secret. The database's constraints check the shape again
+     * (V9, V10, V12, V14, V20), and a workload identity already registered in any tenant is refused by
+     * its global unique index, which fails startup like any refusal.
+     */
+    private static void createClient(Connection connection, ClientCreation creation) throws SQLException {
+        bind(connection, creation.client().tenant());
+        try (PreparedStatement statement = connection.prepareStatement("INSERT INTO oauth_client (id, tenant_id,"
+                + " baseline_id, client_key, client_type, auth_method, allowed_grants, allowed_scopes, audiences,"
+                + " jwks, assertion_issuer, assertion_subject, sender_constraint, user_audiences, resource_identifier,"
+                + " grants_valid_after, created_at)"
+                + " VALUES (?, ?, ?, ?, 'CONFIDENTIAL', ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, now())")) {
+            int index = 1;
+            statement.setObject(index++, UUID.randomUUID());
+            statement.setObject(index++, creation.client().tenant());
+            statement.setObject(index++, creation.client().baseline());
+            statement.setString(index++, creation.client().clientId());
+            statement.setString(index++, creation.authMethod().name());
+            statement.setString(index++, String.join(",", creation.grants()));
+            statement.setString(index++, spaced(creation.scopes()));
+            statement.setString(index++, spaced(creation.audiences()));
+            statement.setString(index++, creation.jwks());
+            statement.setString(index++, creation.assertionIssuer());
+            statement.setString(index++, creation.assertionSubject());
+            statement.setString(index++, creation.senderConstraint().wireName());
+            statement.setString(index++, String.join(" ", creation.userAudiences()));
+            statement.setString(index++, creation.resourceIdentifier());
+            statement.setObject(index, creation.grantsValidAfter() == null
+                    ? null : Timestamp.from(creation.grantsValidAfter()));
+            statement.executeUpdate();
+        }
+    }
+
+    /** A whitespace-separated list as the registry stores it, {@code NULL} for none. */
+    private static String spaced(List<String> values) {
+        return values.isEmpty() ? null : String.join(" ", values);
+    }
+
     private static void writeRevision(Connection connection, long revision, String digest) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
                 "UPDATE security_declaration_state SET revision = ?, digest = ?, applied_at = now()"
@@ -177,15 +221,29 @@ final class SecurityDeclarationWriter {
                 throw new IllegalStateException("security declaration: binding the tenant failed", e);
             }
             return query("SELECT client_type, auth_method, sender_constraint, user_audiences, resource_identifier,"
-                            + " grants_valid_after FROM oauth_client"
+                            + " grants_valid_after, allowed_grants, allowed_scopes, audiences, assertion_issuer,"
+                            + " assertion_subject, jwks::text FROM oauth_client"
                             + " WHERE tenant_id = ? AND baseline_id = ? AND client_key = ? FOR UPDATE",
                     List.of(tenant, baseline, clientId), row -> new StoredClient(
                             "PUBLIC".equals(row.getString(1)),
                             row.getString(2) == null ? null : ClientAuthMethod.valueOf(row.getString(2)),
                             SenderConstraint.fromWireName(row.getString(3)),
-                            row.getString(4).isBlank() ? List.of() : Arrays.asList(row.getString(4).split("\\s+")),
+                            split(row.getString(4), "\\s+"),
                             row.getString(5),
-                            row.getTimestamp(6) == null ? null : row.getTimestamp(6).toInstant()));
+                            row.getTimestamp(6) == null ? null : row.getTimestamp(6).toInstant(),
+                            new Registered(
+                                    split(row.getString(7), "\\s*,\\s*"),
+                                    split(row.getString(8), "\\s+"),
+                                    split(row.getString(9), "\\s+"),
+                                    row.getString(10),
+                                    row.getString(11),
+                                    row.getString(12))));
+        }
+
+        /** A stored list, empty for {@code NULL} or blank. */
+        private static List<String> split(String value, String separator) {
+            return value == null || value.isBlank()
+                    ? List.of() : Arrays.asList(value.strip().split(separator));
         }
 
         private <T> Optional<T> query(String sql, List<Object> parameters, RowMapper<T> mapper) {

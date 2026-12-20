@@ -3,6 +3,7 @@ package dev.tessera.iam.adapter.persistence.tenancy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.SenderConstraint;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import java.time.Instant;
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 @DisplayName("SecurityDeclaration — the shape of the operator's declaration")
 class SecurityDeclarationTest {
@@ -130,7 +132,86 @@ class SecurityDeclarationTest {
                         "{\"revision\": 1, \"tenants\": [{\"tenant\": \"" + TENANT + "\", \"profile\": \"standard\"},"
                                 + " {\"tenant\": \"" + TENANT + "\", \"profile\": \"standard\"}]}"),
                 Arguments.of("a client declared twice",
-                        "{\"revision\": 1, \"clients\": [{" + client + "}, {" + client + "}]}"));
+                        "{\"revision\": 1, \"clients\": [{" + client + "}, {" + client + "}]}"),
+                Arguments.of("an unknown authentication method",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", \"auth_method\": \"PRIVATE_KEY_JWT\"}]}"),
+                Arguments.of("grants that are not an array",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", \"grants\": \"client_credentials\"}]}"),
+                Arguments.of("a scope that is not a string",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", \"scopes\": [true]}]}"),
+                Arguments.of("a key set that is not an object",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", \"jwks\": \"{}\"}]}"),
+                Arguments.of("one workload identity declared for two clients",
+                        "{\"revision\": 1, \"clients\": [{" + client + ", " + WORKLOAD + "}, {\"tenant\": \""
+                                + TENANT + "\", \"client_id\": \"other\", " + WORKLOAD + "}]}"));
+    }
+
+    private static final String WORKLOAD =
+            "\"assertion_issuer\": \"https://workloads.example\", \"assertion_subject\": \"gateway\"";
+
+    @Test
+    @DisplayName("a client entry carries the registration of a client to create")
+    void registrationIsParsed() {
+        SecurityDeclaration.ClientEntry client = parse("{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT
+                + "\", \"client_id\": \"gateway\", \"sender_constraint\": \"dpop\","
+                + " \"auth_method\": \"workload_identity\", \"grants\": [\"client_credentials\"],"
+                + " \"scopes\": [\"orders.read\", \"orders.read\"], \"audiences\": [\"https://orders.example\"], "
+                + WORKLOAD + "}]}").clients().get(0);
+        SecurityDeclaration.Registration registration = client.registration();
+        assertThat(registration.authMethod().value()).isEqualTo(ClientAuthMethod.WORKLOAD_IDENTITY);
+        assertThat(registration.grants().value()).containsExactly("client_credentials");
+        assertThat(registration.scopes().value()).containsExactly("orders.read");
+        assertThat(registration.audiences().value()).containsExactly("https://orders.example");
+        assertThat(registration.assertionIssuer().value()).isEqualTo("https://workloads.example");
+        assertThat(registration.assertionSubject().value()).isEqualTo("gateway");
+        assertThat(registration.jwks().stated()).isFalse();
+    }
+
+    @Test
+    @DisplayName("an entry with no registration field registers nothing")
+    void noRegistration() {
+        SecurityDeclaration.ClientEntry client = parse("{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT
+                + "\", \"client_id\": \"web\", \"sender_constraint\": \"dpop\"}]}").clients().get(0);
+        assertThat(client.registration().isEmpty()).isTrue();
+    }
+
+    @ParameterizedTest(name = "declaring a secret as {0} fails startup, and the secret is not repeated")
+    @ValueSource(strings = {"client_secret", "secret", "secret_hash", "password"})
+    void declaringASecretFails(String field) {
+        assertThatThrownBy(() -> parse("{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT
+                + "\", \"client_id\": \"gateway\", \"" + field + "\": \"hunter2-do-not-log\"}]}"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("a secret is never declared")
+                .hasMessageContaining(field)
+                .hasMessageNotContaining("hunter2-do-not-log");
+    }
+
+    @Test
+    @DisplayName("a key set's digest does not depend on the order of its members")
+    void keySetDigestIgnoresMemberOrder() {
+        String one = "{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT + "\", \"client_id\": \"k\","
+                + " \"jwks\": {\"keys\": [{\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"a\", \"y\": \"b\"}]}}]}";
+        String other = "{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT + "\", \"client_id\": \"k\","
+                + " \"jwks\": {\"keys\": [{\"y\": \"b\", \"x\": \"a\", \"crv\": \"P-256\", \"kty\": \"EC\"}]}}]}";
+        assertThat(parse(one).digest()).isEqualTo(parse(other).digest());
+        assertThat(parse(one).clients().get(0).registration().jwks().value())
+                .isEqualTo("{\"keys\":[{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"a\",\"y\":\"b\"}]}");
+    }
+
+    /**
+     * A declaration that creates nothing keeps the digest it had before a declaration could create a
+     * client: the value below was computed by the release that only updated clients, so a deployment
+     * upgrading with the same file and revision is not refused as different content.
+     */
+    @Test
+    @DisplayName("a declaration that creates nothing keeps the digest of the release before creation")
+    void digestOfAnUpdateOnlyDeclarationIsUnchanged() {
+        SecurityDeclaration declaration = parse("{\"revision\": 4, \"tenants\": [{\"tenant\": \"" + TENANT
+                + "\", \"profile\": \"standard\"}], \"clients\": [{\"tenant\": \"" + TENANT + "\", \"client_id\": \"web\","
+                + " \"sender_constraint\": \"dpop\", \"user_audiences\": [\"https://api.example.com\"],"
+                + " \"resource_identifier\": null, \"grants_valid_after\": \"2026-12-09T08:00:00Z\"}]}");
+        assertThat(declaration.digest())
+                .isEqualTo("669c9941e99b2268e0c6c68fddc5b32957d4364bcac487308ec0ba6623c137c8");
     }
 
     @ParameterizedTest(name = "{0} fails startup")
