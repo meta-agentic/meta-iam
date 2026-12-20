@@ -18,8 +18,11 @@ import dev.tessera.iam.domain.authcode.AuthorizationRequest;
 import dev.tessera.iam.domain.authcode.CodeChallenge;
 import dev.tessera.iam.domain.tenancy.RealmKey;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.Consumes;
+import jakarta.ws.rs.FormParam;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.HeaderParam;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
@@ -36,8 +39,13 @@ import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.tags.Tag;
 
 /**
- * The authorization endpoint ({@code GET /authorize}) of the Authorization Code + PKCE
- * flow (RFC 6749 §4.1.1, OIDC Core §3.1.2).
+ * The authorization endpoint ({@code GET /authorize}, and {@code POST /authorize} with a
+ * form-encoded body) of the Authorization Code + PKCE flow (RFC 6749 §4.1.1, OIDC Core §3.1.2).
+ *
+ * <p>OpenID Connect Core 1.0 §3.1.2.1 requires the authorization endpoint to support both methods,
+ * with the parameters serialized as a query string for {@code GET} and as a form for {@code POST}.
+ * Both methods are handled by one path: the same checks, the same sign-in and consent hand-off, the
+ * same refusals and the same responses. A {@code POST} reads its parameters from the body only.
  *
  * <p>This adapter is a thin shell over {@link AuthorizeUseCase}: it parses and structurally
  * validates the query parameters into an {@link AuthorizationRequest} (which makes PKCE
@@ -111,6 +119,41 @@ public class AuthorizeResource {
             @QueryParam("code_challenge") String codeChallenge,
             @QueryParam("code_challenge_method") String codeChallengeMethod,
             @QueryParam("resource") List<String> resources) {
+        return handle(uriInfo, subjectId, responseType, clientId, redirectUri, scope, state, nonce,
+                codeChallenge, codeChallengeMethod, resources);
+    }
+
+    /**
+     * The same authorization request sent as a form (OpenID Connect Core 1.0 §3.1.2.1), answered
+     * exactly as {@link #authorize} answers it. Parameters in the query string of a {@code POST} are
+     * not read.
+     */
+    @POST
+    @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(
+            operationId = "authorizeByPost",
+            summary = "Authorize a form-encoded request and issue a single-use code (Authorization Code + PKCE)")
+    public Uni<Response> authorizeByPost(
+            @Context UriInfo uriInfo,
+            @HeaderParam(SubjectHeaders.SUBJECT) String subjectId,
+            @FormParam("response_type") String responseType,
+            @FormParam("client_id") String clientId,
+            @FormParam("redirect_uri") String redirectUri,
+            @FormParam("scope") String scope,
+            @FormParam("state") String state,
+            @FormParam("nonce") String nonce,
+            @FormParam("code_challenge") String codeChallenge,
+            @FormParam("code_challenge_method") String codeChallengeMethod,
+            @FormParam("resource") List<String> resources) {
+        return handle(uriInfo, subjectId, responseType, clientId, redirectUri, scope, state, nonce,
+                codeChallenge, codeChallengeMethod, resources);
+    }
+
+    private Uni<Response> handle(
+            UriInfo uriInfo, String subjectId, String responseType, String clientId, String redirectUri,
+            String scope, String state, String nonce, String codeChallenge, String codeChallengeMethod,
+            List<String> resources) {
 
         RealmKey realm = tenantContext.realm();
 
