@@ -115,11 +115,14 @@ class CorsAllowedOriginTest {
                 .header("Access-Control-Allow-Credentials", nullValue());
     }
 
-    @Test
-    @DisplayName("a listed-origin form POST to /authorize reaches the endpoint and gets no allow-origin")
-    void corsPostNeverOpensAuthorize() {
+    // A form POST to /authorize is a top-level navigation, not a CORS request: listed or not, the
+    // origin is not checked, the endpoint answers, and the answer opens nothing cross-origin.
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {ALLOWED_ORIGIN, "https://rp.example"})
+    @DisplayName("a form POST to /authorize, from a listed origin or not, reaches the endpoint and gets no allow-origin")
+    void corsPostNeverOpensAuthorize(String origin) {
         int status = given()
-                .header("Origin", ALLOWED_ORIGIN)
+                .header("Origin", origin)
                 .header("X-Tenant-Id", java.util.UUID.randomUUID().toString())
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("response_type", "code")

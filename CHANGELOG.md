@@ -117,8 +117,11 @@ Accumulating toward the first release, `26.1.0 "Andromeda"`.
   is `true`, since every authorization response already carries `iss` (RFC 9207).
 - **`POST /authorize` with a form-encoded body**, answered exactly as the `GET` request is (OpenID
   Connect Core 1.0 §3.1.2.1), sign-in and consent hand-off included. A `POST` reads its parameters
-  from the body only; the deny-by-default CORS policy and the framing headers are unchanged, so a
-  browser posts from the issuer's own origin or a listed one. Its rate limit is the per-IP backstop.
+  from the body only. The form post is a top-level navigation, not a CORS request, so a relying
+  party sends it from a page on its own origin without being listed in `TESSERA_CORS_ORIGINS`; the
+  response still carries no `Access-Control-*` header, a preflight to `/authorize` is still refused,
+  a `POST` of any other media type is still checked, and the framing headers are kept. Its rate
+  limit is the per-IP backstop.
 - **The default issuer names the default listener.** With `TESSERA_OIDC_ISSUER` unset the issuer
   is `http://localhost:` followed by `quarkus.http.port` (8090), where it was `http://localhost:8080`
   while the server listened on 8090.

@@ -45,6 +45,38 @@ class AuthorizeCorsExclusionTest {
     }
 
     @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/authorize", "/authorize/", "/authorize;x=1", "/realms/r1/authorize", "/%61uthorize"})
+    @DisplayName("the form-post exemption covers the authorization endpoint's shapes")
+    void formPostExemptionCoversAuthorize(String rawPath) {
+        assertThat(AuthorizeCorsExclusion.routesToAuthorizationEndpoint(HttpUtils.normalizePath(rawPath))).isTrue();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"/end_session", "/end_session;x=1", "/token", "/revoke", "/signin", "/authorizex",
+        "/authorize/x"})
+    @DisplayName("the form-post exemption never covers /end_session or any other endpoint")
+    void formPostExemptionIsAuthorizeOnly(String rawPath) {
+        assertThat(AuthorizeCorsExclusion.routesToAuthorizationEndpoint(HttpUtils.normalizePath(rawPath))).isFalse();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"application/x-www-form-urlencoded", "application/x-www-form-urlencoded; charset=UTF-8",
+        "APPLICATION/X-WWW-FORM-URLENCODED", " application/x-www-form-urlencoded ;charset=utf-8"})
+    @DisplayName("a form-encoded media type is recognised with or without parameters")
+    void formEncoded(String contentType) {
+        assertThat(AuthorizeCorsExclusion.isFormEncoded(contentType)).isTrue();
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"application/json", "text/plain", "multipart/form-data; boundary=x",
+        "application/x-www-form-urlencodedx", ""})
+    @DisplayName("any other media type is not exempted")
+    void notFormEncoded(String contentType) {
+        assertThat(AuthorizeCorsExclusion.isFormEncoded(contentType)).isFalse();
+        assertThat(AuthorizeCorsExclusion.isFormEncoded(null)).isFalse();
+    }
+
+    @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {
         "/", "/token", "/introspect", "/revoke", "/q/health", "/authorizex", "/xauthorize", "/authorize/x",
         "/authorize;x=1/token", "/.well-known/openid-configuration", "/logout", "/end_sessionx", "/end_session/x",

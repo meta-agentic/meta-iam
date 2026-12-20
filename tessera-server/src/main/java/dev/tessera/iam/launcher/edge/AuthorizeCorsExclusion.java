@@ -2,6 +2,9 @@ package dev.tessera.iam.launcher.edge;
 
 import io.quarkus.vertx.http.runtime.filters.Filters;
 import io.vertx.core.MultiMap;
+import io.vertx.core.http.HttpHeaders;
+import io.vertx.core.http.HttpMethod;
+import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
@@ -22,8 +25,26 @@ import org.jboss.resteasy.reactive.common.util.PathSegmentImpl;
  * says it must not answer cross-origin requests. Here, every {@code Access-Control-*} header is
  * stripped from a response to {@code /authorize} just before it is written, so neither a
  * preflight nor an actual request from a listed origin is ever allowed. Everything else about
- * the CORS policy is unchanged: an unlisted origin is still refused by the CORS filter, and the
- * other endpoints keep the configured allow-list.
+ * the CORS policy is unchanged, but for the one request below: an unlisted origin is still refused
+ * by the CORS filter, and the other endpoints keep the configured allow-list.
+ *
+ * <p>One request is taken out of the origin check altogether: a form-encoded {@code POST} to the
+ * authorization endpoint. OpenID Connect Core 1.0 §3.1.2.1 lets a relying party send the
+ * authorization request as a form, from a page on its own origin, which the browser submits as a
+ * top-level navigation carrying that page's {@code Origin}. It is not a CORS request, and the
+ * deny-by-default policy would answer it {@code 403} for every relying party not listed in
+ * {@code TESSERA_CORS_ORIGINS}. So for exactly that request (method {@code POST}, media type
+ * {@code application/x-www-form-urlencoded}, a path that routes to {@code /authorize}) the
+ * {@code Origin} header is removed before the CORS filter reads it. Nothing else changes: the
+ * response still carries no {@code Access-Control-*} header, so script on another origin can never
+ * read it; a preflight ({@code OPTIONS}) is still refused; a {@code GET}, or a {@code POST} of any
+ * other media type, is checked as before; {@code /end_session} and every other endpoint keep their
+ * origin policy. The request itself is protected the way a {@code GET} is: the response goes only to
+ * a redirect URI registered for the client and matched exactly, it carries the client's
+ * {@code state}, and the code it may carry is bound to the PKCE challenge and that redirect URI, so
+ * a page that submits it on a user's behalf gains nothing it could not get with a link. The
+ * session cookie is {@code SameSite=Strict} and is not sent with a cross-site post, and the
+ * sign-in and consent steps keep their own token and fetch-site checks.
  *
  * <p>The end-session endpoint ({@code /end_session}, OpenID Connect RP-Initiated Logout 1.0) is
  * reached the same way, by top-level navigation that carries the session cookie, and is excluded
@@ -75,6 +96,10 @@ public class AuthorizeCorsExclusion {
     }
 
     void handle(RoutingContext ctx) {
+        if (isFormPostToAuthorize(ctx.request(), ctx.normalizedPath())) {
+            // A top-level form navigation, not a CORS request: see the class comment.
+            ctx.request().headers().remove(HttpHeaders.ORIGIN);
+        }
         if (isAuthorizeEndpoint(ctx.normalizedPath())) {
             ctx.addHeadersEndHandler(v -> {
                 MultiMap headers = ctx.response().headers();
@@ -85,12 +110,51 @@ public class AuthorizeCorsExclusion {
     }
 
     /**
+     * @param request        the request
+     * @param normalizedPath the router's normalized request path
+     * @return whether it is a form-encoded {@code POST} that can route to the authorization endpoint
+     *         (never the end-session endpoint)
+     */
+    static boolean isFormPostToAuthorize(HttpServerRequest request, String normalizedPath) {
+        return HttpMethod.POST.equals(request.method())
+                && isFormEncoded(request.getHeader(HttpHeaders.CONTENT_TYPE))
+                && routesToAuthorizationEndpoint(normalizedPath);
+    }
+
+    /**
+     * @param normalizedPath the router's normalized request path
+     * @return whether the path can route to the authorization endpoint, not the end-session one
+     */
+    static boolean routesToAuthorizationEndpoint(String normalizedPath) {
+        return "authorize".equals(lastName(normalizedPath));
+    }
+
+    /**
+     * @param contentType the request's {@code Content-Type}, or {@code null}
+     * @return whether its media type, parameters aside, is {@code application/x-www-form-urlencoded}
+     */
+    static boolean isFormEncoded(String contentType) {
+        if (contentType == null) {
+            return false;
+        }
+        int parameters = contentType.indexOf(';');
+        String mediaType = (parameters < 0 ? contentType : contentType.substring(0, parameters)).trim();
+        return "application/x-www-form-urlencoded".equalsIgnoreCase(mediaType);
+    }
+
+    /**
      * @param normalizedPath the router's normalized request path
      * @return whether the path can route to the authorization or the end-session endpoint
      */
     static boolean isAuthorizeEndpoint(String normalizedPath) {
+        String lastName = lastName(normalizedPath);
+        return lastName != null && NAVIGATION_SEGMENTS.contains(lastName);
+    }
+
+    /** The last segment name the path can route by, matched widely (see the class comment), or {@code null}. */
+    private static String lastName(String normalizedPath) {
         if (normalizedPath == null) {
-            return false;
+            return null;
         }
         String lastName = null;
         for (String rawSegment : routedPath(normalizedPath).split("/")) {
@@ -101,7 +165,7 @@ public class AuthorizeCorsExclusion {
                 }
             }
         }
-        return lastName != null && NAVIGATION_SEGMENTS.contains(lastName);
+        return lastName;
     }
 
     /**

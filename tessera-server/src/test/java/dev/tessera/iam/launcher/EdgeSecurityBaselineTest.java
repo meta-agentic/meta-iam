@@ -163,15 +163,75 @@ class EdgeSecurityBaselineTest {
     }
 
     @Test
-    @DisplayName("POST /authorize from an unlisted origin is still refused by the deny-by-default CORS policy")
-    void postAuthorizeFromAnUnlistedOriginIsRefused() {
-        given()
-                .header("Origin", "https://evil.example")
+    @DisplayName("a form POST to /authorize from an unlisted origin is a navigation: not CORS-refused, no allow-origin")
+    void formPostToAuthorizeFromAnUnlistedOriginIsNotCorsRefused() {
+        // OIDC Core 3.1.2.1 lets a relying party on its own domain post the authorization request;
+        // the browser sends its Origin on that top-level navigation. The deny-by-default 403 is
+        // not applied to it; the endpoint answers (here: no datasource, so not a code) and the
+        // response still opens nothing cross-origin.
+        var response = given()
+                .header("Origin", "https://rp.example")
                 .header("X-Tenant-Id", java.util.UUID.randomUUID().toString())
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("response_type", "code")
                 .when()
+                .post("/authorize");
+        assertThat(response.statusCode()).isNotIn(403, 404, 405, 415);
+        assertThat(response.asString()).doesNotContain("CORS Rejected");
+        response.then()
+                .header("Access-Control-Allow-Origin", nullValue())
+                .header("Access-Control-Allow-Credentials", nullValue())
+                .header("X-Frame-Options", equalTo("DENY"));
+    }
+
+    @Test
+    @DisplayName("a preflight to /authorize from an unlisted origin is still refused")
+    void preflightToAuthorizeFromAnUnlistedOriginIsRefused() {
+        given()
+                .header("Origin", "https://rp.example")
+                .header("Access-Control-Request-Method", "POST")
+                .when()
+                .options("/authorize")
+                .then()
+                .statusCode(403)
+                .header("Access-Control-Allow-Origin", nullValue());
+    }
+
+    @Test
+    @DisplayName("a non-form POST to /authorize from an unlisted origin is still refused")
+    void nonFormPostToAuthorizeFromAnUnlistedOriginIsRefused() {
+        given()
+                .header("Origin", "https://rp.example")
+                .header("X-Tenant-Id", java.util.UUID.randomUUID().toString())
+                .contentType("application/json")
+                .body("{\"response_type\":\"code\"}")
+                .when()
                 .post("/authorize")
+                .then()
+                .statusCode(403)
+                .header("Access-Control-Allow-Origin", nullValue());
+    }
+
+    @Test
+    @DisplayName("a form POST to another endpoint from an unlisted origin is still refused")
+    void formPostElsewhereFromAnUnlistedOriginIsRefused() {
+        given()
+                .header("Origin", "https://rp.example")
+                .header("X-Tenant-Id", java.util.UUID.randomUUID().toString())
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("grant_type", "client_credentials")
+                .when()
+                .post("/token")
+                .then()
+                .statusCode(403)
+                .header("Access-Control-Allow-Origin", nullValue());
+        given()
+                .header("Origin", "https://rp.example")
+                .header("X-Tenant-Id", java.util.UUID.randomUUID().toString())
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("client_id", "c")
+                .when()
+                .post("/end_session")
                 .then()
                 .statusCode(403)
                 .header("Access-Control-Allow-Origin", nullValue());
