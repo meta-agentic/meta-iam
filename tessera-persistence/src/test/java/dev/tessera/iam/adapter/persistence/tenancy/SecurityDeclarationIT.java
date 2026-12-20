@@ -476,6 +476,24 @@ class SecurityDeclarationIT {
     }
 
     @Test
+    @DisplayName("a creation records every registration value the declaration wrote, and never a secret")
+    void creation_recordsItsRegistration() throws SQLException {
+        UUID tenant = registeredTenant();
+        String subject = "gateway-" + UUID.randomUUID();
+        applyDeclaration(clients(1, gateway(tenant, subject)));
+
+        assertThat(clientHistory(tenant)).contains(
+                "gateway.client_type: ~ -> CONFIDENTIAL by iam_migrator",
+                "gateway.auth_method: ~ -> WORKLOAD_IDENTITY by iam_migrator",
+                "gateway.allowed_grants: ~ -> client_credentials by iam_migrator",
+                "gateway.allowed_scopes: ~ -> orders.read orders.write by iam_migrator",
+                "gateway.audiences: ~ -> https://orders.example by iam_migrator",
+                "gateway.assertion_issuer: ~ -> " + WORKLOAD_ISSUER + " by iam_migrator",
+                "gateway.assertion_subject: ~ -> " + subject + " by iam_migrator");
+        assertThat(clientHistory(tenant)).noneMatch(row -> row.contains("secret"));
+    }
+
+    @Test
     @DisplayName("a created workload-identity client reads back through the registry as a keyless client_credentials client")
     void creation_readsBackAsAKeylessClient() throws SQLException {
         UUID tenant = registeredTenant();
@@ -624,5 +642,149 @@ class SecurityDeclarationIT {
                 .callbacks(new TenantRegistration.RegisterAfterMigrate(
                         Set.of(), Optional.of(declaration), noCertificates))
                 .load().migrate();
+    }
+
+    // ------------------------------------------------------------------ a realm's scope catalogue
+
+    @Inject
+    dev.tessera.iam.application.port.out.TenantRegistryPort tenantRegistry;
+
+    private static SecurityDeclaration catalogue(long revision, UUID tenant, String scopes, String... clientEntries) {
+        return SecurityDeclaration.parse("{\"revision\": " + revision + ", \"tenants\": [{\"tenant\": \"" + tenant
+                + "\", \"profile\": \"standard\", \"scopes\": " + scopes + "}], \"clients\": ["
+                + String.join(", ", clientEntries) + "]}", Optional.empty());
+    }
+
+    private String tenantScopes(UUID tenant) throws SQLException {
+        try (Connection migrator = migrator()) {
+            return scalar(migrator, "SELECT scopes FROM tenant WHERE tenant_id = ?", tenant);
+        }
+    }
+
+    private dev.tessera.iam.domain.tenancy.ScopeCatalogue registryCatalogue(UUID tenant) {
+        return tenantRegistry.find(new TenantId(tenant)).await().atMost(Duration.ofSeconds(30))
+                .orElseThrow().scopes();
+    }
+
+    @Test
+    @DisplayName("a declared catalogue is stored, recorded in the history and read back by the tenant registry")
+    void catalogue_isStoredRecordedAndRead() throws SQLException {
+        UUID tenant = registeredTenant();
+        applyDeclaration(catalogue(1, tenant, "[\"openid\", \"orders.read\"]"));
+
+        assertThat(tenantScopes(tenant)).isEqualTo("openid orders.read");
+        assertThat(history(tenant)).contains("-.scopes: ~ -> openid orders.read by iam_migrator");
+        assertThat(registryCatalogue(tenant).published()).containsExactly("openid", "orders.read");
+    }
+
+    @Test
+    @DisplayName("one realm's catalogue leaves another realm's as it was")
+    void catalogue_isPerRealm() throws SQLException {
+        UUID narrowed = registeredTenant();
+        UUID other = registeredTenant();
+        applyDeclaration(catalogue(1, narrowed, "[\"openid\"]"));
+
+        assertThat(tenantScopes(other)).isNull();
+        assertThat(registryCatalogue(other)).isEqualTo(dev.tessera.iam.domain.tenancy.ScopeCatalogue.NOT_DECLARED);
+        assertThat(history(other)).noneMatch(row -> row.contains("scopes"));
+    }
+
+    @Test
+    @DisplayName("the same revision again writes nothing; a lower one writes nothing; null clears it, recorded")
+    void catalogue_revisionRule() throws SQLException {
+        UUID tenant = registeredTenant();
+        applyDeclaration(catalogue(4, tenant, "[\"openid\", \"orders.read\"]"));
+        List<String> recorded = history(tenant);
+
+        applyDeclaration(catalogue(4, tenant, "[\"openid\", \"orders.read\"]"));
+        applyDeclaration(catalogue(3, tenant, "[\"openid\"]"));
+        assertThat(history(tenant)).isEqualTo(recorded);
+        assertThat(tenantScopes(tenant)).isEqualTo("openid orders.read");
+
+        applyDeclaration(catalogue(5, tenant, "null"));
+        assertThat(tenantScopes(tenant)).isNull();
+        assertThat(history(tenant)).contains("-.scopes: openid orders.read -> ~ by iam_migrator");
+    }
+
+    @Test
+    @DisplayName("a catalogue without openid, or with a value that is not a scope token, fails startup and writes nothing")
+    void catalogue_refusedValue_writesNothing() throws SQLException {
+        UUID tenant = registeredTenant();
+        assertThatThrownBy(() -> applyDeclaration(catalogue(1, tenant, "[\"orders.read\"]")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("openid");
+        assertThatThrownBy(() -> applyDeclaration(catalogue(1, tenant, "[\"openid\", \"two words\"]")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("RFC 6749");
+        assertThat(tenantScopes(tenant)).isNull();
+    }
+
+    @Test
+    @DisplayName("a catalogue that would orphan a scope a client of the realm holds fails startup")
+    void catalogue_neverOrphansAClientScope() throws SQLException {
+        UUID tenant = registeredTenant();
+        try (Connection migrator = migrator()) {
+            bind(migrator, tenant);
+            execute(migrator, "INSERT INTO oauth_client (id, tenant_id, baseline_id, client_key, client_type,"
+                    + " allowed_grants, created_at, sender_constraint, user_scopes)"
+                    + " VALUES (gen_random_uuid(), ?, ?, 'web', 'PUBLIC', 'authorization_code', now(), 'dpop', 'profile')",
+                    tenant, UUID.randomUUID());
+            migrator.commit();
+        }
+        assertThatThrownBy(() -> applyDeclaration(catalogue(1, tenant, "[\"openid\", \"email\"]")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("leaves out profile").hasMessageContaining("client web");
+        assertThat(tenantScopes(tenant)).isNull();
+
+        applyDeclaration(catalogue(2, tenant, "[\"openid\", \"profile\"]"));
+        assertThat(tenantScopes(tenant)).isEqualTo("openid profile");
+    }
+
+    @Test
+    @DisplayName("a client created outside its realm's catalogue fails startup; inside it, it is created")
+    void catalogue_boundsACreatedClient() throws SQLException {
+        UUID tenant = registeredTenant();
+        String subject = "gateway-" + UUID.randomUUID();
+        assertThatThrownBy(() -> applyDeclaration(catalogue(1, tenant, "[\"openid\", \"orders.read\"]",
+                gateway(tenant, subject))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("scopes holds orders.write");
+        assertThat(gatewayColumn(tenant, "client_key")).isNull();
+        assertThat(tenantScopes(tenant)).isNull();
+
+        applyDeclaration(catalogue(2, tenant, "[\"openid\", \"orders.read\", \"orders.write\"]",
+                gateway(tenant, subject)));
+        assertThat(gatewayColumn(tenant, "allowed_scopes")).isEqualTo("orders.read orders.write");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"orders.read", "openid  orders.read", "openid two\u00a0words", "", " openid"})
+    @DisplayName("the registry refuses a catalogue that bypasses the declaration's checks")
+    void catalogue_constraintHoldsUnderRawSql(String scopes) throws SQLException {
+        UUID tenant = registeredTenant();
+        try (Connection migrator = migrator()) {
+            assertThatThrownBy(() -> execute(migrator, "UPDATE tenant SET scopes = ? WHERE tenant_id = ?", scopes, tenant))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("ck_tenant_scopes");
+        }
+    }
+
+    @Test
+    @DisplayName("the registry accepts a catalogue of scope tokens holding openid")
+    void catalogue_constraintAcceptsScopeTokens() throws SQLException {
+        UUID tenant = registeredTenant();
+        try (Connection migrator = migrator()) {
+            execute(migrator, "UPDATE tenant SET scopes = ? WHERE tenant_id = ?",
+                    "openid orders:read#1 a!b ]x[ ~", tenant);
+            migrator.commit();
+        }
+        assertThat(tenantScopes(tenant)).isEqualTo("openid orders:read#1 a!b ]x[ ~");
+        assertThat(history(tenant)).contains("-.scopes: ~ -> openid orders:read#1 a!b ]x[ ~ by iam_migrator");
+    }
+
+    @Test
+    @DisplayName("the application role cannot write a realm's catalogue")
+    void catalogue_appRoleCannotWrite() throws SQLException {
+        UUID tenant = registeredTenant();
+        try (Connection app = app()) {
+            assertThatThrownBy(() -> execute(app, "UPDATE tenant SET scopes = 'openid' WHERE tenant_id = ?", tenant))
+                    .isInstanceOf(SQLException.class).hasMessageContaining("permission denied");
+        }
     }
 }

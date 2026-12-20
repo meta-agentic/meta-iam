@@ -9,6 +9,7 @@ import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclaration.Stated;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclaration.TenantEntry;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Applied;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Event;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.HeldScope;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Plan;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Policy;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Registered;
@@ -16,6 +17,7 @@ import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.St
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.StoredClient;
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.SenderConstraint;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import java.time.Instant;
 import java.util.List;
@@ -47,13 +49,30 @@ class SecurityDeclarationPlannerTest {
             false, ClientAuthMethod.CLIENT_SECRET_BASIC, SenderConstraint.DPOP, List.of("https://a", "https://b"),
             "https://me", T, NOTHING);
 
-    /** A store with one tenant, one client and an optional applied revision. */
-    private record Fake(Applied applied, Optional<SecurityProfile> tenant, Optional<StoredClient> client)
-            implements Store {
+    /**
+     * A store with one tenant, one client and an optional applied revision, and the tenant's stored
+     * scope catalogue and the scopes its clients hold.
+     */
+    private record Fake(Applied applied, Optional<SecurityProfile> tenant, Optional<StoredClient> client,
+            ScopeCatalogue catalogue, List<HeldScope> held) implements Store {
+
+        Fake(Applied applied, Optional<SecurityProfile> tenant, Optional<StoredClient> client) {
+            this(applied, tenant, client, ScopeCatalogue.NOT_DECLARED, List.of());
+        }
 
         @Override
         public Optional<SecurityProfile> profile(UUID id) {
             return tenant;
+        }
+
+        @Override
+        public ScopeCatalogue catalogue(UUID id) {
+            return catalogue;
+        }
+
+        @Override
+        public List<HeldScope> heldScopes(UUID id) {
+            return held;
         }
 
         @Override
@@ -717,5 +736,117 @@ class SecurityDeclarationPlannerTest {
         assertThat(combinations).isEqualTo(SenderConstraint.values().length
                 * (ClientAuthMethod.values().length + 1) * 4);
         assertThat(disagreements).isEmpty();
+    }
+
+    // ---------------------------------------------------------------- a realm's scope catalogue
+
+    private static final ScopeCatalogue ORDERS = ScopeCatalogue.declared(List.of("openid", "orders.read"));
+
+    private static TenantEntry catalogue(List<String> scopes) {
+        return new TenantEntry(TENANT, SecurityProfile.STANDARD, Stated.of(scopes));
+    }
+
+    private static SecurityDeclaration declaringCatalogue(List<String> scopes, ClientEntry... clients) {
+        return new SecurityDeclaration(5, List.of(catalogue(scopes)), List.of(clients));
+    }
+
+    private static Fake registered(ScopeCatalogue stored, HeldScope... held) {
+        return new Fake(NONE_APPLIED, Optional.of(SecurityProfile.STANDARD), Optional.empty(), stored, List.of(held));
+    }
+
+    @Test
+    @DisplayName("a declared catalogue is written on a registered tenant, and on one the declaration registers")
+    void catalogueIsWritten() {
+        Plan plan = plan(declaringCatalogue(List.of("openid", "orders.read")), DEFAULT,
+                registered(ScopeCatalogue.NOT_DECLARED));
+        assertThat(plan.tenants()).singleElement().satisfies(change -> {
+            assertThat(change.insert()).isFalse();
+            assertThat(change.scopes()).isEqualTo(Stated.of(ORDERS));
+        });
+
+        Plan inserted = plan(declaringCatalogue(List.of("openid", "orders.read")), DEFAULT,
+                new Fake(NONE_APPLIED, Optional.empty(), Optional.empty()));
+        assertThat(inserted.tenants()).singleElement().satisfies(change -> {
+            assertThat(change.insert()).isTrue();
+            assertThat(change.scopes()).isEqualTo(Stated.of(ORDERS));
+        });
+    }
+
+    @Test
+    @DisplayName("the stored catalogue declared again, in any order, writes nothing")
+    void sameCatalogueWritesNothing() {
+        assertThat(plan(declaringCatalogue(List.of("orders.read", "openid")), DEFAULT, registered(ORDERS)).tenants())
+                .isEmpty();
+    }
+
+    @Test
+    @DisplayName("an entry without scopes leaves the stored catalogue as it is")
+    void absentCatalogueLeavesTheStoredOne() {
+        assertThat(plan(tenant(SecurityProfile.STANDARD), DEFAULT, registered(ORDERS)).tenants()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("scopes: null clears a stored catalogue, with a warning")
+    void nullClearsTheCatalogue() {
+        Plan plan = plan(new SecurityDeclaration(5, List.of(new TenantEntry(TENANT, SecurityProfile.STANDARD,
+                Stated.of(null))), List.of()), DEFAULT, registered(ORDERS));
+        assertThat(plan.tenants()).singleElement().satisfies(change ->
+                assertThat(change.scopes()).isEqualTo(Stated.of(ScopeCatalogue.NOT_DECLARED)));
+        assertThat(warns(plan, "scope catalogue cleared")).isTrue();
+    }
+
+    static Stream<Arguments> refusedCatalogues() {
+        return Stream.of(
+                Arguments.of(List.of(), "openid"),
+                Arguments.of(List.of("orders.read"), "openid"),
+                Arguments.of(List.of("openid", "has space"), "RFC 6749"),
+                Arguments.of(List.of("openid", "quo\"te"), "RFC 6749"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("refusedCatalogues")
+    @DisplayName("a catalogue that is not RFC 6749 scope tokens holding openid fails startup")
+    void refusedCatalogueFailsStartup(List<String> scopes, String fragment) {
+        assertThatThrownBy(() -> plan(declaringCatalogue(scopes), DEFAULT, registered(ScopeCatalogue.NOT_DECLARED)))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining(fragment);
+    }
+
+    @Test
+    @DisplayName("a catalogue that leaves out a scope a client of the realm holds fails startup")
+    void catalogueNeverOrphansAClientScope() {
+        Store store = registered(ScopeCatalogue.NOT_DECLARED,
+                new HeldScope(BASELINE, "web", "openid"), new HeldScope(BASELINE, "web", "profile"));
+        assertThatThrownBy(() -> plan(declaringCatalogue(List.of("openid", "orders.read")), DEFAULT, store))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("leaves out profile")
+                .hasMessageContaining("client web");
+        assertThat(plan(declaringCatalogue(List.of("openid", "profile")), DEFAULT, store).tenants()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("a created client's scope outside the declared catalogue fails startup")
+    void creationOutsideTheDeclaredCatalogueFails() {
+        assertThatThrownBy(() -> plan(declaringCatalogue(List.of("openid", "billing.read"), creating(workload())),
+                DEFAULT, registered(ScopeCatalogue.NOT_DECLARED)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("scopes holds orders.read")
+                .hasMessageContaining("scope catalogue");
+        assertThat(plan(declaringCatalogue(List.of("openid", "orders.read"), creating(workload())), DEFAULT,
+                registered(ScopeCatalogue.NOT_DECLARED)).creations()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("a created client's scope outside the stored catalogue fails startup")
+    void creationOutsideTheStoredCatalogueFails() {
+        Store billing = registered(ScopeCatalogue.declared(List.of("openid", "billing.read")));
+        assertThatThrownBy(() -> plan(declaring(creating(workload())), DEFAULT, billing))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("scopes holds orders.read");
+        assertThat(plan(declaring(creating(workload())), DEFAULT, registered(ORDERS)).creations()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("with no catalogue declared, a created client's scope tokens are not bounded further")
+    void creationWithNoCatalogue() {
+        assertThat(plan(declaring(creating(workload())), DEFAULT, NO_CLIENT).creations()).hasSize(1);
     }
 }

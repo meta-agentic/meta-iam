@@ -28,14 +28,14 @@ import java.util.UUID;
 import java.util.stream.StreamSupport;
 
 /**
- * The operator's declaration of a tenant's security profile and of a client's sender constraint,
+ * The operator's declaration of a tenant's security profile and scope catalogue, and of a client's sender constraint,
  * user audiences, resource identifier and {@code grants_valid_after} (ADR-IAM-009 D5), and of the
  * registration of a client it creates, parsed and checked for its shape. Which values are allowed is
  * decided by {@link SecurityDeclarationPlanner}.
  *
  * <p>A JSON file the operator owns, named by {@code iam.security.declaration-file}:
  * <pre>{"revision": 4,
- *  "tenants": [{"tenant": "&lt;uuid&gt;", "profile": "standard"}],
+ *  "tenants": [{"tenant": "&lt;uuid&gt;", "profile": "standard", "scopes": ["openid", "orders.read"]}],
  *  "clients": [{"tenant": "&lt;uuid&gt;", "baseline": "&lt;uuid&gt;", "client_id": "web",
  *               "sender_constraint": "dpop", "user_audiences": ["https://api.example.com"],
  *               "resource_identifier": null, "grants_valid_after": "2026-12-09T08:00:00Z"},
@@ -43,6 +43,8 @@ import java.util.stream.StreamSupport;
  *               "auth_method": "workload_identity", "grants": ["client_credentials"],
  *               "scopes": ["orders.read"], "audiences": ["https://orders.example"],
  *               "assertion_issuer": "https://issuer.example", "assertion_subject": "gateway"}]}</pre>
+ * A tenant entry may state {@code "scopes": ["openid", ...]}, the realm's scope catalogue, or
+ * {@code "scopes": null} to declare none.
  * {@code tenant} defaults to the fixed tenant of a single-tenant deployment and {@code baseline} to
  * the zero baseline. Only a stated field writes: an absent field leaves the stored value, an
  * explicit {@code null} clears {@code resource_identifier} and {@code grants_valid_after}, and a list
@@ -63,7 +65,7 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
 
     private static final UUID ZERO = new UUID(0L, 0L);
     private static final Set<String> ROOT_FIELDS = Set.of("revision", "tenants", "clients");
-    private static final Set<String> TENANT_FIELDS = Set.of("tenant", "profile");
+    private static final Set<String> TENANT_FIELDS = Set.of("tenant", "profile", "scopes");
     private static final Set<String> CLIENT_FIELDS = Set.of("tenant", "baseline", "client_id",
             "sender_constraint", "user_audiences", "resource_identifier", "grants_valid_after",
             "auth_method", "grants", "scopes", "audiences", "assertion_issuer", "assertion_subject", "jwks");
@@ -82,8 +84,27 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
         }
     }
 
-    /** One tenant's declared profile. */
-    record TenantEntry(UUID tenant, SecurityProfile profile) {
+    /**
+     * One tenant's declared profile and, when stated, its scope catalogue: a list of scope values, or
+     * {@code null} to declare none (the realm then publishes the server-wide default).
+     */
+    record TenantEntry(UUID tenant, SecurityProfile profile, Stated<List<String>> scopes) {
+
+        /** An entry that declares the profile alone. */
+        TenantEntry(UUID tenant, SecurityProfile profile) {
+            this(tenant, profile, Stated.absent());
+        }
+
+        /**
+         * The text the declaration's digest is taken over. An entry that states no catalogue reads as it
+         * did before a declaration could state one, so the digest stored for a file still matches that
+         * file after an upgrade.
+         */
+        @Override
+        public String toString() {
+            String base = "TenantEntry[tenant=" + tenant + ", profile=" + profile;
+            return scopes.stated() ? base + ", scopes=" + scopes + "]" : base + "]";
+        }
     }
 
     /**
@@ -231,11 +252,15 @@ record SecurityDeclaration(long revision, List<TenantEntry> tenants, List<Client
                 () -> new IllegalStateException(where + " names no tenant")), where + ".tenant");
         String profile = text(node, "profile", where).orElseThrow(
                 () -> new IllegalStateException(where + " names no profile"));
+        SecurityProfile known;
         try {
-            return new TenantEntry(tenant, SecurityProfile.fromWireName(profile));
+            known = SecurityProfile.fromWireName(profile);
         } catch (IllegalArgumentException e) {
             throw new IllegalStateException(where + ".profile is not a known profile: " + profile, e);
         }
+        Stated<List<String>> scopes = node.has("scopes") && node.get("scopes").isNull()
+                ? Stated.of(null) : list(node, "scopes", where);
+        return new TenantEntry(tenant, known, scopes);
     }
 
     private static ClientEntry clientEntry(JsonNode node, String where, Optional<UUID> fixedTenant) {
