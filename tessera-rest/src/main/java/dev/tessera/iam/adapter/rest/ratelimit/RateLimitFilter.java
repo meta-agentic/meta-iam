@@ -30,7 +30,8 @@ import java.util.UUID;
  * when present (RFC 6749 §2.3.1's preferred path) — the body {@code client_id} is deliberately not
  * read, because consuming the entity stream in a filter breaks form parsing; that case is covered
  * by the credential-lockout tier instead. {@code /authorize} keys on the query {@code client_id}
- * plus a coarse per-IP backstop.
+ * plus a coarse per-IP backstop; a form-encoded {@code POST /authorize} carries its {@code client_id}
+ * in the body, which is not read here for the same reason, so it is held by the per-IP backstop.
  *
  * <p><strong>Source IP is best-effort.</strong> {@code quarkus.http.proxy.trusted-proxies} is not
  * enabled, so {@code X-Forwarded-For} is spoofable by anything reaching the HTTP port. IP is
