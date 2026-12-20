@@ -1,6 +1,7 @@
 package dev.tessera.iam.adapter.rest;
 
 import dev.tessera.iam.application.RealmScopes;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import io.smallrye.mutiny.Uni;
 import dev.tessera.iam.adapter.rest.config.ClientCredentialsConfig;
@@ -31,8 +32,8 @@ import org.jboss.resteasy.reactive.RestResponse;
  * {@code GET /.well-known/openid-configuration} (OpenID Connect Discovery 1.0 / RFC 8414).
  *
  * <p>The document is generated from the enforced capability set
- * ({@link OidcCapabilities#enforced()}) and the realm's scope catalogue
- * ({@link OidcCapabilities#forRealm}): every advertised {@code *_supported} value is
+ * ({@link OidcCapabilities#enforced()}) and the scopes offered ({@link OidcCapabilities#forRealm}):
+ * every advertised {@code *_supported} value is
  * read from the same declaration the server enforces at request time, so discovery can
  * never advertise a capability the server would reject. The {@code issuer} is taken from
  * server configuration for the resolved realm — it is <strong>never</strong> derived from
@@ -86,13 +87,16 @@ public class DiscoveryResource {
         RealmKey realm = tenantContext.realm();
         String issuer = issuerFor(realm);
         // Every tenant the deployment serves is on standard: fapi2 is refused until it is built, so
-        // the standard capability set is exactly what is enforced. scopes_supported is the realm's
-        // own catalogue (ADR-IAM-010), the one its token and authorization endpoints bound requests
-        // by; a realm that declares none publishes the server-wide default. An unreadable registry
-        // fails the request (503), never a default.
+        // the standard capability set is exactly what is enforced. scopes_supported (ADR-IAM-010) is
+        // the installation's set where one document serves every realm, and that set narrowed by the
+        // realm's catalogue in single-tenant mode, where the one realm is the document's. Exact per
+        // realm comes with per-realm documents. An unreadable registry fails the request (503).
         OidcCapabilities enforced = OidcCapabilities.enforced(
                 SecurityProfile.STANDARD, clientCredentials.enabled(), clientCertificates.believed());
-        return scopes.of(realm).map(catalogue -> {
+        Uni<ScopeCatalogue> published = isSingleTenant()
+                ? scopes.of(realm)
+                : Uni.createFrom().item(scopes.offered());
+        return published.map(catalogue -> {
             DiscoveryDto dto = DiscoveryDto.from(DiscoveryDocument.forIssuer(issuer, enforced.forRealm(catalogue)));
             return RestResponse.ResponseBuilder.ok(dto)
                     .header("Cache-Control", cacheControl())
@@ -115,7 +119,10 @@ public class DiscoveryResource {
      * answer is the same for everyone and stays public.
      */
     private String cacheControl() {
-        boolean fixed = fixedTenant.map(String::trim).filter(value -> !value.isEmpty()).isPresent();
-        return (fixed ? "public" : "private") + ", max-age=" + config.jwks().cacheTtlSeconds();
+        return (isSingleTenant() ? "public" : "private") + ", max-age=" + config.jwks().cacheTtlSeconds();
+    }
+
+    private boolean isSingleTenant() {
+        return fixedTenant.map(String::trim).filter(value -> !value.isEmpty()).isPresent();
     }
 }

@@ -122,18 +122,21 @@ public class UseCaseProducer {
      */
     @Produces
     @ApplicationScoped
-    ClientProfileCheck clientProfileCheck(TenantRegistryPort registry) {
-        return new ClientProfileCheck(registry);
+    ClientProfileCheck clientProfileCheck(TenantRegistryPort registry, RealmScopes scopes) {
+        return new ClientProfileCheck(registry, scopes);
     }
 
     /**
-     * A realm's scope catalogue (ADR-IAM-010), read by the authorization endpoint and its sign-in and
-     * consent steps before any client authenticates; the token endpoint reads it with the profile.
+     * The scopes offered per realm (ADR-IAM-010): {@code iam.oidc.scopes-offered} narrowed by the
+     * realm's catalogue. Read by the authorization endpoint and its sign-in and consent steps before
+     * any client authenticates, and by the token endpoint with the profile. Created at startup, so an
+     * installation set that is not RFC 6749 scope tokens holding {@code openid} refuses to boot.
      */
     @Produces
     @ApplicationScoped
-    RealmScopes realmScopes(TenantRegistryPort registry) {
-        return new RealmScopes(registry);
+    @Startup
+    RealmScopes realmScopes(TenantRegistryPort registry, OidcDiscoveryConfig oidc) {
+        return new RealmScopes(registry, ScopesOffered.parse(oidc.scopesOffered()));
     }
 
     /**
