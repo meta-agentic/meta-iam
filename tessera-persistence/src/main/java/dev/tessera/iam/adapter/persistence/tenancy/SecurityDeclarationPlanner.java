@@ -63,8 +63,17 @@ final class SecurityDeclarationPlanner {
      * @param certificatesBelieved whether a client certificate is believed (the trust switch is on
      *                             and the deployment is not single-tenant)
      * @param issuer               the issuer, which is never an audience; blank for none to compare
+     * @param offered              the installation's scope set ({@code iam.oidc.scopes-offered}), which
+     *                             a realm's catalogue only narrows; {@link ScopeCatalogue#NOT_DECLARED}
+     *                             when not configured
      */
-    record Policy(SecurityProfile minimum, boolean allowUnboundClients, boolean certificatesBelieved, String issuer) {
+    record Policy(SecurityProfile minimum, boolean allowUnboundClients, boolean certificatesBelieved, String issuer,
+            ScopeCatalogue offered) {
+
+        /** A deployment with no installation scope set configured. */
+        Policy(SecurityProfile minimum, boolean allowUnboundClients, boolean certificatesBelieved, String issuer) {
+            this(minimum, allowUnboundClients, certificatesBelieved, issuer, ScopeCatalogue.NOT_DECLARED);
+        }
     }
 
     /** What is stored: the registry, the clients and the revision last applied. */
@@ -230,7 +239,7 @@ final class SecurityDeclarationPlanner {
                     + " is below iam.security.minimum-profile=" + policy.minimum().wireName());
         }
         after.put(entry.tenant(), declared);
-        Stated<ScopeCatalogue> scopes = catalogueChange(entry, store, events, catalogues);
+        Stated<ScopeCatalogue> scopes = catalogueChange(entry, policy, store, events, catalogues);
         Optional<SecurityProfile> stored = store.profile(entry.tenant());
         if (stored.isEmpty()) {
             events.add(new Event(false, "security declaration: tenant " + entry.tenant()
@@ -253,8 +262,8 @@ final class SecurityDeclarationPlanner {
      * set. A declared catalogue must be valid (RFC 6749 §3.3 scope tokens, {@code openid} among them,
      * OpenID Connect Discovery 1.0 §3) and must hold every scope a client of the realm holds.
      */
-    private static Stated<ScopeCatalogue> catalogueChange(TenantEntry entry, Store store, List<Event> events,
-            Map<UUID, ScopeCatalogue> catalogues) {
+    private static Stated<ScopeCatalogue> catalogueChange(TenantEntry entry, Policy policy, Store store,
+            List<Event> events, Map<UUID, ScopeCatalogue> catalogues) {
         if (!entry.scopes().stated()) {
             return Stated.absent();
         }
@@ -273,6 +282,14 @@ final class SecurityDeclarationPlanner {
         ScopeCatalogue stored = store.catalogue(entry.tenant());
         if (sameCatalogue(declared, stored)) {
             return Stated.absent();
+        }
+        if (declared.isDeclared()) {
+            for (String scope : declared.published()) {
+                if (!policy.offered().permits(scope)) {
+                    throw refused(who + ": scopes holds " + scope + ", which the installation does not offer "
+                            + "(iam.oidc.scopes-offered); a realm's catalogue only narrows it");
+                }
+            }
         }
         for (HeldScope held : store.heldScopes(entry.tenant())) {
             if (!declared.permits(held.scope())) {
@@ -363,11 +380,12 @@ final class SecurityDeclarationPlanner {
             }
         }
         checkMode(who, mode, false, method, profile, policy);
-        ScopeCatalogue catalogue = catalogues.containsKey(entry.tenant())
-                ? catalogues.get(entry.tenant()) : store.catalogue(entry.tenant());
+        ScopeCatalogue catalogue = policy.offered().narrowedBy(catalogues.containsKey(entry.tenant())
+                ? catalogues.get(entry.tenant()) : store.catalogue(entry.tenant()));
         for (String scope : valueOr(declared.scopes(), List.<String>of())) {
             if (!catalogue.permits(scope)) {
-                throw refused(who + ": scopes holds " + scope + ", which its realm's scope catalogue does not");
+                throw refused(who + ": scopes holds " + scope + ", which is not offered in its realm (the "
+                        + "installation's scope set narrowed by the realm's scope catalogue)");
             }
         }
         if (mode == SenderConstraint.NONE) {
