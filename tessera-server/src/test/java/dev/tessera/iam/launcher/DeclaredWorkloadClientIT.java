@@ -58,6 +58,8 @@ import org.junit.jupiter.api.Test;
 class DeclaredWorkloadClientIT {
 
     static final String TENANT = "5d0c1a2b-7e4f-4c3a-9b8d-1f2e3d4c5b6a";
+    /** A second realm, registered with no scope catalogue: what the first declares must not reach it. */
+    static final String OTHER_TENANT = "5d0c1a2b-7e4f-4c3a-9b8d-1f2e3d4c5b6b";
     static final String PLATFORM = "https://platform.test.example";
     static final String SUBJECT = "gateway-workload";
     static final String CLIENT_ID = "gateway";
@@ -70,7 +72,7 @@ class DeclaredWorkloadClientIT {
         @Override
         public Map<String, String> getConfigOverrides() {
             Map<String, String> config = new HashMap<>(new DatabaseBackedProfile().getConfigOverrides());
-            config.put("iam.tenancy.registered-tenants", TENANT);
+            config.put("iam.tenancy.registered-tenants", TENANT + "," + OTHER_TENANT);
             config.put("iam.security.declaration-file", declarationFile().toString());
             String trusted = "iam.client-assertion.trusted-issuers.platform.";
             config.put(trusted + "issuer", PLATFORM);
@@ -86,18 +88,22 @@ class DeclaredWorkloadClientIT {
             return Set.of(InMemoryIssuerJwks.class);
         }
 
-        /** The operator's file: one gateway client per tenant, keyless, for client_credentials. */
+        /**
+         * The operator's file: the realm's scope catalogue, and one gateway client per tenant, keyless, for
+         * client_credentials, within that catalogue.
+         */
         private static Path declarationFile() {
             try {
                 Path file = Files.createTempFile("security-declaration", ".json");
                 file.toFile().deleteOnExit();
                 Files.writeString(file, """
                         {"revision": 1,
+                         "tenants": [{"tenant": "%s", "profile": "standard", "scopes": ["openid", "orders.read"]}],
                          "clients": [{"tenant": "%s", "client_id": "%s", "sender_constraint": "dpop",
                                       "auth_method": "workload_identity", "grants": ["client_credentials"],
                                       "scopes": ["orders.read"], "audiences": ["%s"],
                                       "assertion_issuer": "%s", "assertion_subject": "%s"}]}
-                        """.formatted(TENANT, CLIENT_ID, AUDIENCE, PLATFORM, SUBJECT));
+                        """.formatted(TENANT, TENANT, CLIENT_ID, AUDIENCE, PLATFORM, SUBJECT));
                 return file;
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
@@ -107,6 +113,9 @@ class DeclaredWorkloadClientIT {
 
     @Inject
     KeyRotationService rotation;
+
+    @ConfigProperty(name = "quarkus.datasource.jdbc.url")
+    String jdbcUrl;
 
     @ConfigProperty(name = "iam.oidc.issuer")
     String issuer;
@@ -140,7 +149,15 @@ class DeclaredWorkloadClientIT {
     }
 
     private Response present(String assertion, ECKey proofKey) {
-        return given()
+        return present(assertion, proofKey, null);
+    }
+
+    private Response present(String assertion, ECKey proofKey, String scope) {
+        io.restassured.specification.RequestSpecification request = given();
+        if (scope != null) {
+            request = request.formParam("scope", scope);
+        }
+        return request
                 .header("X-Tenant-Id", TENANT)
                 .header("DPoP", proof(proofKey, issuer.replaceAll("/+$", "") + "/token"))
                 .contentType("application/x-www-form-urlencoded")
@@ -174,6 +191,58 @@ class DeclaredWorkloadClientIT {
     void anotherWorkloadIsRefused() throws Exception {
         present(platformToken("someone-else"), new ECKeyGenerator(Curve.P_256).generate())
                 .then().statusCode(401).body("error", Matchers.equalTo("invalid_client"));
+    }
+
+    @Test
+    @DisplayName("each realm's discovery document publishes its own scope catalogue, the declared one or the default")
+    void discoveryPublishesEachRealmsCatalogue() {
+        given().header("X-Tenant-Id", TENANT)
+                .when().get("/.well-known/openid-configuration")
+                .then().statusCode(200)
+                .body("scopes_supported", Matchers.contains("openid", "orders.read"));
+        given().header("X-Tenant-Id", OTHER_TENANT)
+                .when().get("/.well-known/openid-configuration")
+                .then().statusCode(200)
+                .body("scopes_supported", Matchers.contains("openid", "profile", "email"));
+    }
+
+    /**
+     * A scope the realm does not serve is refused at {@code /token} even when the client is registered
+     * for it: here a raw SQL write, which the declaration would have refused, gives the gateway one.
+     */
+    @Test
+    @DisplayName("a scope registered on the client but outside its realm's catalogue is invalid_scope at /token")
+    void scopeOutsideTheCatalogueIsRefusedAtToken() throws Exception {
+        setGatewayScopes("orders.read orders.admin");
+        try {
+            present(platformToken(SUBJECT), new ECKeyGenerator(Curve.P_256).generate(), "orders.admin")
+                    .then().statusCode(400).body("error", Matchers.equalTo("invalid_scope"))
+                    .body("access_token", Matchers.nullValue());
+            present(platformToken(SUBJECT), new ECKeyGenerator(Curve.P_256).generate(), null)
+                    .then().statusCode(400).body("error", Matchers.equalTo("invalid_scope"));
+            present(platformToken(SUBJECT), new ECKeyGenerator(Curve.P_256).generate(), "orders.read")
+                    .then().statusCode(200).body("scope", Matchers.equalTo("orders.read"));
+        } finally {
+            setGatewayScopes("orders.read");
+        }
+    }
+
+    /** Writes the gateway's registered scopes as the administrative role, outside the declaration. */
+    private void setGatewayScopes(String scopes) throws java.sql.SQLException {
+        try (java.sql.Connection migrator = java.sql.DriverManager.getConnection(jdbcUrl, "iam_migrator", "iam_migrator")) {
+            migrator.setAutoCommit(false);
+            try (java.sql.PreparedStatement bind = migrator.prepareStatement("SELECT set_config('app.tenant_id', ?, true)")) {
+                bind.setString(1, TENANT);
+                bind.execute();
+            }
+            try (java.sql.PreparedStatement update = migrator.prepareStatement(
+                    "UPDATE oauth_client SET allowed_scopes = ? WHERE client_key = ?")) {
+                update.setString(1, scopes);
+                update.setString(2, CLIENT_ID);
+                assertThat(update.executeUpdate()).isEqualTo(1);
+            }
+            migrator.commit();
+        }
     }
 
     /** A DPoP proof (RFC 9449) for {@code POST htu}. */
