@@ -5,6 +5,7 @@ import dev.tessera.iam.application.CachingTenantRegistry;
 import dev.tessera.iam.application.port.out.TenantRegistryPort;
 import dev.tessera.iam.application.port.out.TenantRegistryUnavailableException;
 import dev.tessera.iam.domain.tenancy.RegisteredTenant;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import dev.tessera.iam.domain.tenancy.TenantId;
 import dev.tessera.iam.domain.tenancy.TenantStatus;
@@ -20,7 +21,8 @@ import org.hibernate.reactive.mutiny.Mutiny;
 
 /**
  * Persistence-backed {@link TenantRegistryPort}: one primary-key read of the {@code tenant} table
- * (V16), which sits outside row-level security, so no tenant is bound for it.
+ * (V16), which sits outside row-level security, so no tenant is bound for it. It reads the tenant's
+ * profile, status and scope catalogue (V22).
  *
  * <p>It reads only. The application role holds {@code SELECT} alone on the table; registering a
  * tenant is {@link TenantRegistration}'s, run as the administrative role. A failed read is reported
@@ -31,7 +33,7 @@ import org.hibernate.reactive.mutiny.Mutiny;
 public class DbTenantRegistry implements TenantRegistryPort {
 
     private static final String SELECT_TENANT =
-            "SELECT profile, status FROM tenant WHERE tenant_id = :tid";
+            "SELECT profile, status, scopes FROM tenant WHERE tenant_id = :tid";
 
     // Injected lazily so a Docker-free launcher profile with no datasource stays bootable.
     @Inject
@@ -106,6 +108,9 @@ public class DbTenantRegistry implements TenantRegistryPort {
         return Optional.of(new RegisteredTenant(
                 tenantId,
                 SecurityProfile.fromWireName((String) row[0]),
-                TenantStatus.fromWireName((String) row[1])));
+                TenantStatus.fromWireName((String) row[1]),
+                // V22's CHECK keeps an invalid catalogue out of the column; one that is read anyway
+                // fails the read, so the request fails rather than being served without its bound.
+                ScopeCatalogue.fromStored((String) row[2])));
     }
 }
