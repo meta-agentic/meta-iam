@@ -18,6 +18,7 @@ import dev.tessera.iam.domain.client.grant.AuthorizationCode;
 import dev.tessera.iam.domain.client.grant.GrantType;
 import dev.tessera.iam.domain.tenancy.BaselineId;
 import dev.tessera.iam.domain.tenancy.RealmKey;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.TenantId;
 import io.smallrye.mutiny.Uni;
 import java.time.Clock;
@@ -48,6 +49,8 @@ class AuthorizationServiceTest {
     private final AtomicInteger storeCount = new AtomicInteger();
     /** The scopes sub-1 consented to; {@code null} means no consent at all. */
     private Set<String> consented = Set.of("openid");
+    /** The realm's scope catalogue; none declared unless a test says otherwise. */
+    private RealmScopes scopes = StandardProfiles.NO_CATALOGUE;
 
     private AuthorizationService service(Client resolved) {
         ClientRepositoryPort clients =
@@ -103,7 +106,7 @@ class AuthorizationServiceTest {
         };
         return new AuthorizationService(clients, consents, codeStore, ids,
                 Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC),
-                Duration.ofMinutes(1));
+                Duration.ofMinutes(1), scopes);
     }
 
     private static Client publicClient(Set<String> redirectUris) {
@@ -211,5 +214,28 @@ class AuthorizationServiceTest {
         assertThat(authorizeScopes(Set.of("openid"))).isInstanceOf(AuthorizeResult.Issued.class);
         assertThat(authorizeScopes(Set.of("openid", "profile"))).isInstanceOf(AuthorizeResult.Issued.class);
         assertThat(authorizeScopes(Set.of())).isInstanceOf(AuthorizeResult.Issued.class);
+    }
+
+    @Test
+    @DisplayName("a registered scope outside the realm's catalogue is a redirectable invalid_scope, with NO code")
+    void scopeOutsideTheRealmCatalogueIsRefused() {
+        scopes = StandardProfiles.scopesWith(ScopeCatalogue.declared(java.util.List.of("openid", "admin.all")));
+        assertThat(authorizeScopes(Set.of("openid", "profile"))).isInstanceOfSatisfying(
+                AuthorizeResult.Failed.class, failed -> {
+                    assertThat(failed.error()).isEqualTo(AuthorizationError.INVALID_SCOPE);
+                    assertThat(failed.description()).contains("not served in this realm");
+                    assertThat(failed.redirectable()).isTrue();
+                });
+        assertThat(storeCount).hasValue(0);
+        scopes = StandardProfiles.scopesWith(ScopeCatalogue.declared(java.util.List.of("openid", "profile")));
+        assertThat(authorizeScopes(Set.of("openid", "profile"))).isInstanceOf(AuthorizeResult.Issued.class);
+    }
+
+    @Test
+    @DisplayName("an unregistered client is still refused first, whatever the catalogue holds")
+    void catalogueDoesNotWidenTheClientRegistration() {
+        scopes = StandardProfiles.scopesWith(ScopeCatalogue.declared(java.util.List.of("openid", "billing.write")));
+        assertThat(authorizeScopes(Set.of("openid", "billing.write"))).isInstanceOfSatisfying(
+                AuthorizeResult.Failed.class, failed -> assertThat(failed.description()).contains("not registered"));
     }
 }

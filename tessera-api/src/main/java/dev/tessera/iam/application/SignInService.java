@@ -56,6 +56,8 @@ public final class SignInService implements SignInUseCase {
     private final PendingAuthorizationStorePort pending;
     private final OpaqueIdentifierPort identifiers;
     private final Clock clock;
+    /** The realm's scope catalogue, which bounds every requested scope (ADR-IAM-010). */
+    private final RealmScopes scopes;
     private final Duration lifetime;
 
     public SignInService(
@@ -66,7 +68,9 @@ public final class SignInService implements SignInUseCase {
             PendingAuthorizationStorePort pending,
             OpaqueIdentifierPort identifiers,
             Clock clock,
-            Duration lifetime) {
+            Duration lifetime,
+            RealmScopes scopes) {
+        this.scopes = requireNonNull(scopes, "scopes");
         this.clients = requireNonNull(clients, "clients");
         this.consents = requireNonNull(consents, "consents");
         this.authorize = requireNonNull(authorize, "authorize");
@@ -85,15 +89,15 @@ public final class SignInService implements SignInUseCase {
         if (request == null) {
             throw new IllegalArgumentException("request must not be null");
         }
-        return clients.findByClientId(request.realm(), request.clientId())
+        return scopes.of(request.realm()).flatMap(catalogue -> clients.findByClientId(request.realm(), request.clientId())
                 .flatMap(client -> {
-                    AuthorizeResult.Failed refusal = ClientRequestCheck.refusal(client, request);
+                    AuthorizeResult.Failed refusal = ClientRequestCheck.refusal(client, request, catalogue);
                     if (refusal != null) {
                         return Uni.createFrom().item(
                                 (BeginResult) new BeginResult.Refused(refusal.error(), refusal.description(), refusal.redirectable()));
                     }
                     return park(request, null);
-                });
+                }));
     }
 
     @Override
@@ -104,15 +108,15 @@ public final class SignInService implements SignInUseCase {
         if (isBlank(subjectId)) {
             throw new IllegalArgumentException("subjectId must not be blank");
         }
-        return clients.findByClientId(request.realm(), request.clientId())
+        return scopes.of(request.realm()).flatMap(catalogue -> clients.findByClientId(request.realm(), request.clientId())
                 .flatMap(client -> {
-                    AuthorizeResult.Failed refusal = ClientRequestCheck.refusal(client, request);
+                    AuthorizeResult.Failed refusal = ClientRequestCheck.refusal(client, request, catalogue);
                     if (refusal != null) {
                         return Uni.createFrom().item(
                                 (BeginResult) new BeginResult.Refused(refusal.error(), refusal.description(), refusal.redirectable()));
                     }
                     return park(request, subjectId);
-                });
+                }));
     }
 
     private Uni<BeginResult> park(AuthorizationRequest request, String subjectId) {
@@ -239,8 +243,9 @@ public final class SignInService implements SignInUseCase {
     private Uni<DecisionResult> allow(PendingAuthorization consumed) {
         AuthorizationRequest request = consumed.request();
         String subject = consumed.subjectId();
-        return clients.findByClientId(request.realm(), request.clientId()).flatMap(client -> {
-            AuthorizeResult.Failed refusal = ClientRequestCheck.refusal(client, request);
+        return clients.findByClientId(request.realm(), request.clientId())
+                .flatMap(client -> scopes.of(request.realm()).flatMap(catalogue -> {
+            AuthorizeResult.Failed refusal = ClientRequestCheck.refusal(client, request, catalogue);
             if (refusal != null) {
                 return Uni.createFrom().item(
                         (DecisionResult) new DecisionResult.Refused(refusal.error(), refusal.description()));
@@ -259,7 +264,7 @@ public final class SignInService implements SignInUseCase {
                                 new DecisionResult.Refused(AuthorizationError.ACCESS_DENIED,
                                         "the consent could not be recorded");
                     });
-        });
+        }));
     }
 
     /** The consent step for a request waiting for consent; the theme is read now, as for the form. */

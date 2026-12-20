@@ -20,6 +20,7 @@ import dev.tessera.iam.domain.client.Client;
 import dev.tessera.iam.domain.client.ConfidentialClient;
 import dev.tessera.iam.domain.client.grant.ClientCredentials;
 import dev.tessera.iam.domain.token.ClaimSet;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import io.smallrye.mutiny.Uni;
 import java.time.Clock;
@@ -41,8 +42,11 @@ import java.util.Set;
  *       assertion claim look the same, in the answer and in the time it takes, and a client of
  *       another tenant is invisible under row-level security);</li>
  *   <li>the client is registered for the grant ({@code unauthorized_client});</li>
- *   <li>every requested scope is registered for it ({@code invalid_scope}); with none requested
- *       it is granted all its registered scopes;</li>
+ *   <li>every requested scope is registered for it and lies within its realm's scope catalogue
+ *       ({@code invalid_scope}, ADR-IAM-010): a scope the realm does not serve is refused even when
+ *       the client is registered for it. With none requested it is granted all its registered
+ *       scopes (RFC 6749 §3.3, the pre-defined default), which must lie within the catalogue too:
+ *       a default the realm does not serve is refused, never narrowed silently;</li>
  *   <li>every {@code resource} indicator names one of its registered audiences
  *       ({@code invalid_target}, RFC 8707): an indicator can narrow the audience, never widen it,
  *       and a client with no registered audience is issued no token, because {@code aud} is never
@@ -120,9 +124,9 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
         requireNonNull(command, "command");
         return clients.findByClientId(command.realm(), command.clientId())
                 .flatMap(client -> authenticate(command, client)
-                        .flatMap(ok -> profiles.conformingProfile(ok, command.realm(), client, ClientUse.ACTS_FOR_ITSELF))
-                        .flatMap(profile -> profile != null
-                                ? authorize(command, (ConfidentialClient) client, profile)
+                        .flatMap(ok -> profiles.conformingTenant(ok, command.realm(), client, ClientUse.ACTS_FOR_ITSELF))
+                        .flatMap(tenant -> tenant != null
+                                ? authorize(command, (ConfidentialClient) client, tenant.profile(), tenant.scopes())
                                 : failed(AuthorizationError.INVALID_CLIENT, "client authentication failed")));
     }
 
@@ -134,8 +138,8 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
                 false);
     }
 
-    private Uni<TokenResult> authorize(
-            ClientCredentialsCommand command, ConfidentialClient client, SecurityProfile profile) {
+    private Uni<TokenResult> authorize(ClientCredentialsCommand command, ConfidentialClient client,
+            SecurityProfile profile, ScopeCatalogue catalogue) {
         if (client.allowedGrants().stream().noneMatch(ClientCredentials.class::isInstance)) {
             return failed(AuthorizationError.UNAUTHORIZED_CLIENT,
                     "the client is not registered for the client_credentials grant");
@@ -146,6 +150,10 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
         } else if (!client.allowedScopes().containsAll(scopes)) {
             return failed(AuthorizationError.INVALID_SCOPE,
                     "a requested scope is not registered for the client");
+        }
+        if (!catalogue.permitsAll(scopes)) {
+            return failed(AuthorizationError.INVALID_SCOPE,
+                    "a requested scope is not served in this realm");
         }
         if (client.audiences().isEmpty()) {
             return failed(AuthorizationError.UNAUTHORIZED_CLIENT,

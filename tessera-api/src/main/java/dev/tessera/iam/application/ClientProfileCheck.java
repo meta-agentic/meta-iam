@@ -5,6 +5,7 @@ import dev.tessera.iam.domain.client.Client;
 import dev.tessera.iam.domain.client.ClientUse;
 import dev.tessera.iam.domain.client.ProfileConformance;
 import dev.tessera.iam.domain.tenancy.RealmKey;
+import dev.tessera.iam.domain.tenancy.RegisteredTenant;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import io.smallrye.mutiny.Uni;
 
@@ -56,6 +57,23 @@ public final class ClientProfileCheck {
      *         fails the {@code Uni}.
      */
     public Uni<SecurityProfile> conformingProfile(boolean authenticated, RealmKey realm, Client client, ClientUse use) {
+        return conformingTenant(authenticated, realm, client, use)
+                .map(tenant -> tenant == null ? null : tenant.profile());
+    }
+
+    /**
+     * Folds the profile check into an authentication result, and gives the tenant it was met in: its
+     * profile, for a grant that decides the token's binding from it (ADR-IAM-009 D1), and its scope
+     * catalogue, which bounds the scopes the grant may issue (ADR-IAM-010).
+     *
+     * @param authenticated whether the client authenticated; when {@code false} nothing is read
+     * @param realm         the realm the client authenticated in (never {@code null})
+     * @param client        the authenticated client; may be {@code null} only when not authenticated
+     * @param use           what it authenticated for (never {@code null})
+     * @return the registered tenant, or {@code null} exactly where {@link #andConforms} is
+     *         {@code false}. An unreadable registry fails the {@code Uni}.
+     */
+    public Uni<RegisteredTenant> conformingTenant(boolean authenticated, RealmKey realm, Client client, ClientUse use) {
         if (!authenticated) {
             return Uni.createFrom().nullItem();
         }
@@ -73,7 +91,7 @@ public final class ClientProfileCheck {
                         client.id().value(), profile.wireName(), fails.reason());
                 return null;
             }
-            return profile;
+            return found.get();
         });
     }
 
