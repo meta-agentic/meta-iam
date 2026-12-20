@@ -33,6 +33,19 @@ import org.eclipse.microprofile.openapi.annotations.media.Schema;
  * @param dpopSigningAlgValuesSupported     algorithms accepted for DPoP proofs
  * @param claimsSupported                   claims the ID token can carry
  * @param tlsClientCertificateBoundAccessTokens whether access tokens are certificate-bound
+ * @param revocationEndpoint                the token revocation endpoint URL (RFC 7009)
+ * @param revocationEndpointAuthMethodsSupported client authentication methods at the revocation
+ *                                          endpoint, stated because RFC 8414 §2 defaults the omitted
+ *                                          member to {@code client_secret_basic} alone
+ * @param revocationEndpointAuthSigningAlgValuesSupported algorithms accepted for a client assertion
+ *                                          there; omitted when no assertion method is offered
+ * @param introspectionEndpoint             the token introspection endpoint URL (RFC 7662)
+ * @param introspectionEndpointAuthMethodsSupported client authentication methods at the
+ *                                          introspection endpoint
+ * @param introspectionEndpointAuthSigningAlgValuesSupported algorithms accepted for a client
+ *                                          assertion there; omitted when no assertion method is offered
+ * @param authorizationResponseIssParameterSupported whether authorization responses carry
+ *                                          {@code iss} (RFC 9207 §3)
  */
 @Schema(name = "DiscoveryDocument", description = "OpenID Provider metadata (OIDC Discovery 1.0).")
 public record DiscoveryDto(
@@ -56,7 +69,21 @@ public record DiscoveryDto(
         @JsonProperty("dpop_signing_alg_values_supported") List<String> dpopSigningAlgValuesSupported,
         @JsonProperty("claims_supported") List<String> claimsSupported,
         @JsonProperty("tls_client_certificate_bound_access_tokens")
-                boolean tlsClientCertificateBoundAccessTokens) {
+                boolean tlsClientCertificateBoundAccessTokens,
+        @JsonProperty("revocation_endpoint") String revocationEndpoint,
+        @JsonProperty("revocation_endpoint_auth_methods_supported")
+                List<String> revocationEndpointAuthMethodsSupported,
+        @JsonProperty("revocation_endpoint_auth_signing_alg_values_supported")
+        @JsonInclude(JsonInclude.Include.NON_EMPTY)
+                List<String> revocationEndpointAuthSigningAlgValuesSupported,
+        @JsonProperty("introspection_endpoint") String introspectionEndpoint,
+        @JsonProperty("introspection_endpoint_auth_methods_supported")
+                List<String> introspectionEndpointAuthMethodsSupported,
+        @JsonProperty("introspection_endpoint_auth_signing_alg_values_supported")
+        @JsonInclude(JsonInclude.Include.NON_EMPTY)
+                List<String> introspectionEndpointAuthSigningAlgValuesSupported,
+        @JsonProperty("authorization_response_iss_parameter_supported")
+                boolean authorizationResponseIssParameterSupported) {
 
     /** Maps a pure {@link DiscoveryDocument} to its wire form. */
     public static DiscoveryDto from(DiscoveryDocument doc) {
@@ -76,6 +103,13 @@ public record DiscoveryDto(
                 doc.scopesSupported(),
                 doc.dpopSigningAlgValuesSupported(),
                 doc.claimsSupported(),
-                doc.tlsClientCertificateBoundAccessTokens());
+                doc.tlsClientCertificateBoundAccessTokens(),
+                doc.revocationEndpoint(),
+                doc.revocationEndpointAuthMethodsSupported(),
+                doc.revocationEndpointAuthSigningAlgValuesSupported(),
+                doc.introspectionEndpoint(),
+                doc.introspectionEndpointAuthMethodsSupported(),
+                doc.introspectionEndpointAuthSigningAlgValuesSupported(),
+                doc.authorizationResponseIssParameterSupported());
     }
 }

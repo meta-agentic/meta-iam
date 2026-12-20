@@ -45,4 +45,20 @@ class ClientCredentialsDisabledTest {
                 .then().statusCode(200)
                 .body("grant_types_supported", Matchers.not(Matchers.hasItem("client_credentials")));
     }
+
+    @Test
+    @DisplayName("without the grant that takes an assertion, /token lists the secret methods and none only")
+    void tokenEndpointMethodsWithoutTheGrant() {
+        given().header("X-Tenant-Id", FakeClientRepository.MACHINE_TENANT)
+                .when().get("/.well-known/openid-configuration")
+                .then().statusCode(200)
+                .body("token_endpoint_auth_methods_supported",
+                        Matchers.contains("client_secret_basic", "client_secret_post", "none"))
+                .body("$", Matchers.not(Matchers.hasKey("token_endpoint_auth_signing_alg_values_supported")))
+                // /revoke and /introspect verify an assertion whatever grants /token serves.
+                .body("revocation_endpoint_auth_methods_supported",
+                        Matchers.contains("client_secret_basic", "client_secret_post", "private_key_jwt", "none"))
+                .body("introspection_endpoint_auth_methods_supported",
+                        Matchers.contains("client_secret_basic", "client_secret_post", "private_key_jwt"));
+    }
 }
