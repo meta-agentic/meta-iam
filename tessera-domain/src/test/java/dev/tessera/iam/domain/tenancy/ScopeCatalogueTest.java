@@ -68,4 +68,18 @@ class ScopeCatalogueTest {
                 TenantId.generate(), SecurityProfile.STANDARD, TenantStatus.ACTIVE, null))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    @DisplayName("an inner level only narrows the outer one; a level with none narrows nothing")
+    void narrowedBy() {
+        ScopeCatalogue instance = ScopeCatalogue.declared(List.of("openid", "profile", "orders.read"));
+        ScopeCatalogue tenant = ScopeCatalogue.declared(List.of("orders.read", "openid", "billing.read"));
+
+        assertThat(instance.narrowedBy(tenant).published()).containsExactly("openid", "orders.read");
+        assertThat(instance.narrowedBy(ScopeCatalogue.NOT_DECLARED)).isEqualTo(instance);
+        assertThat(ScopeCatalogue.NOT_DECLARED.narrowedBy(tenant)).isEqualTo(tenant);
+        assertThat(ScopeCatalogue.NOT_DECLARED.narrowedBy(ScopeCatalogue.NOT_DECLARED))
+                .isEqualTo(ScopeCatalogue.NOT_DECLARED);
+        assertThat(instance.narrowedBy(tenant).permits("billing.read")).isFalse();
+    }
 }
