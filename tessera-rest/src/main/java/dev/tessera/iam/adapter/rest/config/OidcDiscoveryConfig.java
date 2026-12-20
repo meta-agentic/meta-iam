@@ -33,6 +33,15 @@ public interface OidcDiscoveryConfig {
     /** JWKS / discovery caching parameters. */
     Jwks jwks();
 
+    /**
+     * The scopes this installation offers (ADR-IAM-010), the outermost level a realm's catalogue and
+     * a client's registration only narrow: RFC 6749 §3.3 scope tokens, {@code openid} among them.
+     * Unset, no installation set is declared and nothing changes: discovery publishes
+     * {@code openid profile email} and a request is bounded by the realm and the client alone. A
+     * value that is not a scope token, or a list without {@code openid}, refuses to boot.
+     */
+    java.util.Optional<java.util.List<String>> scopesOffered();
+
     /** JWKS caching parameters. */
     interface Jwks {
 
