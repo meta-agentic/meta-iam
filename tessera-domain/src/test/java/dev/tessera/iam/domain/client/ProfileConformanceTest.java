@@ -48,6 +48,14 @@ class ProfileConformanceTest {
     }
 
     @ParameterizedTest
+    @EnumSource(SecurityProfile.class)
+    @DisplayName("admitsPublicClients agrees with check for a public client, on every profile")
+    void admitsPublicClientsAgreesWithCheck(SecurityProfile profile) {
+        assertThat(ProfileConformance.admitsPublicClients(profile)).isEqualTo(
+                ProfileConformance.check(profile, publicClient(), ClientUse.ACTS_FOR_PERSON).meets());
+    }
+
+    @ParameterizedTest
     @EnumSource(ClientAuthMethod.class)
     @DisplayName("fapi2 is not available yet, so no client meets it")
     void fapi2_unavailable_meetsNone(ClientAuthMethod method) {

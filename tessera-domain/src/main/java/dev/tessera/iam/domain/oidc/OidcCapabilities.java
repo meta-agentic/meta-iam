@@ -1,5 +1,6 @@
 package dev.tessera.iam.domain.oidc;
 
+import dev.tessera.iam.domain.client.ProfileConformance;
 import dev.tessera.iam.domain.signingkey.SigningAlgorithm;
 import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
@@ -36,6 +37,16 @@ import java.util.List;
  * @param tlsClientCertificateBoundAccessTokens whether the server issues certificate-bound
  *                                          (mTLS sender-constrained) access tokens: only while it
  *                                          believes the client certificate (ADR-IAM-009 D1)
+ * @param revocationEndpointAuthMethodsSupported the client authentication methods the revocation
+ *                                          endpoint verifies (RFC 8414 §2, RFC 7009)
+ * @param revocationEndpointAuthSigningAlgValuesSupported the JWS algorithms accepted for a client
+ *                                          assertion there; empty when no assertion method is offered
+ * @param introspectionEndpointAuthMethodsSupported the client authentication methods the
+ *                                          introspection endpoint verifies (RFC 8414 §2, RFC 7662)
+ * @param introspectionEndpointAuthSigningAlgValuesSupported the JWS algorithms accepted for a client
+ *                                          assertion there; empty when no assertion method is offered
+ * @param authorizationResponseIssParameterSupported whether every authorization response carries the
+ *                                          {@code iss} parameter (RFC 9207 §3)
  */
 public record OidcCapabilities(
         List<String> responseTypesSupported,
@@ -48,7 +59,12 @@ public record OidcCapabilities(
         List<String> dpopSigningAlgValuesSupported,
         List<String> scopesSupported,
         List<String> claimsSupported,
-        boolean tlsClientCertificateBoundAccessTokens) {
+        boolean tlsClientCertificateBoundAccessTokens,
+        List<String> revocationEndpointAuthMethodsSupported,
+        List<String> revocationEndpointAuthSigningAlgValuesSupported,
+        List<String> introspectionEndpointAuthMethodsSupported,
+        List<String> introspectionEndpointAuthSigningAlgValuesSupported,
+        boolean authorizationResponseIssParameterSupported) {
 
     public OidcCapabilities {
         responseTypesSupported = List.copyOf(responseTypesSupported);
@@ -61,6 +77,11 @@ public record OidcCapabilities(
         dpopSigningAlgValuesSupported = List.copyOf(dpopSigningAlgValuesSupported);
         scopesSupported = List.copyOf(scopesSupported);
         claimsSupported = List.copyOf(claimsSupported);
+        revocationEndpointAuthMethodsSupported = List.copyOf(revocationEndpointAuthMethodsSupported);
+        revocationEndpointAuthSigningAlgValuesSupported = List.copyOf(revocationEndpointAuthSigningAlgValuesSupported);
+        introspectionEndpointAuthMethodsSupported = List.copyOf(introspectionEndpointAuthMethodsSupported);
+        introspectionEndpointAuthSigningAlgValuesSupported =
+                List.copyOf(introspectionEndpointAuthSigningAlgValuesSupported);
     }
 
     /**
@@ -84,8 +105,9 @@ public record OidcCapabilities(
      *   <li>PKCE is mandatory with {@code S256} only — the {@code plain} method is
      *       rejected;</li>
      *   <li>client authentication via {@code client_secret_basic} or {@code client_secret_post},
-     *       and {@code private_key_jwt} where the {@code client_credentials} grant is served (the
-     *       one grant that accepts a client assertion);</li>
+     *       {@code private_key_jwt} where the {@code client_credentials} grant is served (the
+     *       one grant that accepts a client assertion), and {@code none} for a public client, which
+     *       the standard profile serves;</li>
      *   <li>token signing with asymmetric algorithms only (derived from the signing
      *       algorithm model — symmetric {@code HS*} MACs are unrepresentable and can
      *       never appear here);</li>
@@ -145,13 +167,14 @@ public record OidcCapabilities(
         List<String> grants = clientCredentials
                 ? List.of("authorization_code", "refresh_token", "client_credentials")
                 : List.of("authorization_code", "refresh_token");
+        // A public client is served (identified by its client_id alone, PKCE its proof) exactly where
+        // the profile admits one, so "none" is advertised exactly there.
+        boolean publicClients = ProfileConformance.admitsPublicClients(profile);
         return new OidcCapabilities(
                 List.of("code"),
                 grants,
                 List.of("S256"),
-                clientCredentials
-                        ? List.of("client_secret_basic", "client_secret_post", "private_key_jwt")
-                        : List.of("client_secret_basic", "client_secret_post"),
+                tokenEndpointAuthMethods(clientCredentials, publicClients),
                 clientCredentials ? CLIENT_ASSERTION_SIGNING_ALGS : List.of(),
                 List.of("public"),
                 asymmetricSigningAlgs,
@@ -166,8 +189,63 @@ public record OidcCapabilities(
                 // Exactly what an ID token can carry: the registered claims, the realm claims, and
                 // the profile claims the email and profile scopes release (IssuedTokenClaims).
                 ID_TOKEN_CLAIMS,
-                certificatesBelieved);
+                certificatesBelieved,
+                revocationEndpointAuthMethods(publicClients),
+                // /revoke and /introspect verify a JWT client assertion whatever grants are served,
+                // with the token endpoint's verifier and algorithms (RFC 8414 §2 requires the list
+                // wherever private_key_jwt is).
+                CLIENT_ASSERTION_SIGNING_ALGS,
+                INTROSPECTION_AUTH_METHODS,
+                CLIENT_ASSERTION_SIGNING_ALGS,
+                // Every authorization response, success or error, from /authorize or the hosted
+                // sign-in and consent steps, carries iss (AuthorizationResponses).
+                true);
     }
+
+    /**
+     * The client authentication methods the token endpoint verifies: a secret in the
+     * {@code Authorization} header or in the body, a JWT client assertion where the
+     * {@code client_credentials} grant is served (the one grant that accepts one), and {@code none}
+     * where public clients are served (RFC 7591 §2 names the methods). {@code tls_client_auth} is
+     * never listed: no mTLS client authentication is verified.
+     *
+     * @param clientCredentials whether the token endpoint serves {@code client_credentials}
+     * @param publicClients     whether a public client is served
+     * @return the methods, in a stable order
+     */
+    public static List<String> tokenEndpointAuthMethods(boolean clientCredentials, boolean publicClients) {
+        List<String> methods = new java.util.ArrayList<>(List.of("client_secret_basic", "client_secret_post"));
+        if (clientCredentials) {
+            methods.add("private_key_jwt");
+        }
+        if (publicClients) {
+            methods.add("none");
+        }
+        return List.copyOf(methods);
+    }
+
+    /**
+     * The client authentication methods the revocation endpoint verifies: a secret either way and a
+     * JWT client assertion, always, and a public client's {@code client_id} alone where public clients
+     * are served, so it can revoke the tokens issued to it (RFC 7009 §2.1). Stated because RFC 8414 §2
+     * makes {@code client_secret_basic} alone the default when the member is omitted.
+     *
+     * @param publicClients whether a public client is served
+     * @return the methods, in a stable order
+     */
+    public static List<String> revocationEndpointAuthMethods(boolean publicClients) {
+        return publicClients
+                ? List.of("client_secret_basic", "client_secret_post", "private_key_jwt", "none")
+                : INTROSPECTION_AUTH_METHODS;
+    }
+
+    /**
+     * The client authentication methods the introspection endpoint verifies: a secret either way and
+     * a JWT client assertion. A public client cannot introspect (RFC 7662 §4), so {@code none} is
+     * never listed.
+     */
+    public static final List<String> INTROSPECTION_AUTH_METHODS =
+            List.of("client_secret_basic", "client_secret_post", "private_key_jwt");
 
     /**
      * This capability set for a realm with the given scope catalogue: {@code scopes_supported} is
@@ -184,7 +262,9 @@ public record OidcCapabilities(
         return new OidcCapabilities(responseTypesSupported, grantTypesSupported, codeChallengeMethodsSupported,
                 tokenEndpointAuthMethodsSupported, tokenEndpointAuthSigningAlgValuesSupported, subjectTypesSupported,
                 idTokenSigningAlgValuesSupported, dpopSigningAlgValuesSupported, catalogue.published(),
-                claimsSupported, tlsClientCertificateBoundAccessTokens);
+                claimsSupported, tlsClientCertificateBoundAccessTokens, revocationEndpointAuthMethodsSupported,
+                revocationEndpointAuthSigningAlgValuesSupported, introspectionEndpointAuthMethodsSupported,
+                introspectionEndpointAuthSigningAlgValuesSupported, authorizationResponseIssParameterSupported);
     }
 
     /**

@@ -22,6 +22,8 @@ class DiscoveryDocumentTest {
         assertThat(doc.authorizationEndpoint()).isEqualTo(ISSUER + "/authorize");
         assertThat(doc.tokenEndpoint()).isEqualTo(ISSUER + "/token");
         assertThat(doc.endSessionEndpoint()).isEqualTo(ISSUER + "/end_session");
+        assertThat(doc.revocationEndpoint()).isEqualTo(ISSUER + "/revoke");
+        assertThat(doc.introspectionEndpoint()).isEqualTo(ISSUER + "/introspect");
     }
 
     @Test
@@ -70,6 +72,16 @@ class DiscoveryDocumentTest {
         assertThat(doc.scopesSupported()).isEqualTo(caps.scopesSupported());
         assertThat(doc.tlsClientCertificateBoundAccessTokens())
                 .isEqualTo(caps.tlsClientCertificateBoundAccessTokens());
+        assertThat(doc.revocationEndpointAuthMethodsSupported())
+                .isEqualTo(caps.revocationEndpointAuthMethodsSupported());
+        assertThat(doc.revocationEndpointAuthSigningAlgValuesSupported())
+                .isEqualTo(caps.revocationEndpointAuthSigningAlgValuesSupported());
+        assertThat(doc.introspectionEndpointAuthMethodsSupported())
+                .isEqualTo(caps.introspectionEndpointAuthMethodsSupported());
+        assertThat(doc.introspectionEndpointAuthSigningAlgValuesSupported())
+                .isEqualTo(caps.introspectionEndpointAuthSigningAlgValuesSupported());
+        assertThat(doc.authorizationResponseIssParameterSupported())
+                .isEqualTo(caps.authorizationResponseIssParameterSupported());
     }
 
     @Test
