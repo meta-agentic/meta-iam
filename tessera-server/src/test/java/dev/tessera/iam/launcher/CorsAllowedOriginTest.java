@@ -115,6 +115,24 @@ class CorsAllowedOriginTest {
                 .header("Access-Control-Allow-Credentials", nullValue());
     }
 
+    @Test
+    @DisplayName("a listed-origin form POST to /authorize reaches the endpoint and gets no allow-origin")
+    void corsPostNeverOpensAuthorize() {
+        int status = given()
+                .header("Origin", ALLOWED_ORIGIN)
+                .header("X-Tenant-Id", java.util.UUID.randomUUID().toString())
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("response_type", "code")
+                .when()
+                .post("/authorize")
+                .then()
+                .header("Access-Control-Allow-Origin", nullValue())
+                .header("Access-Control-Allow-Credentials", nullValue())
+                .extract()
+                .statusCode();
+        assertThat(status).isNotIn(403, 404, 405, 415);
+    }
+
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {"/end_session", "/end_session/", "/end_session;x=1"})
     @DisplayName("a listed origin gets no allow-origin from /end_session, by preflight or request")

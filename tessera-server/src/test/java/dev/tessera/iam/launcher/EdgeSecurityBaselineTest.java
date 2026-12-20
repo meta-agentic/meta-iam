@@ -143,6 +143,41 @@ class EdgeSecurityBaselineTest {
     }
 
     @Test
+    @DisplayName("POST /authorize is routed and keeps the framing and content policy of every response")
+    void postAuthorizeKeepsTheFramingHeaders() {
+        int status = given()
+                .header("X-Tenant-Id", java.util.UUID.randomUUID().toString())
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("response_type", "code")
+                .formParam("client_id", "any")
+                .when()
+                .post("/authorize")
+                .then()
+                .header("X-Frame-Options", equalTo("DENY"))
+                .header("Content-Security-Policy", containsString("frame-ancestors 'none'"))
+                .header("Content-Security-Policy", containsString("form-action 'none'"))
+                .extract()
+                .statusCode();
+        // Mapped for POST with a form body: neither unrouted, nor a method or media type it refuses.
+        assertThat(status).isNotIn(404, 405, 415);
+    }
+
+    @Test
+    @DisplayName("POST /authorize from an unlisted origin is still refused by the deny-by-default CORS policy")
+    void postAuthorizeFromAnUnlistedOriginIsRefused() {
+        given()
+                .header("Origin", "https://evil.example")
+                .header("X-Tenant-Id", java.util.UUID.randomUUID().toString())
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("response_type", "code")
+                .when()
+                .post("/authorize")
+                .then()
+                .statusCode(403)
+                .header("Access-Control-Allow-Origin", nullValue());
+    }
+
+    @Test
     @DisplayName("CORS rejects an unlisted-origin preflight and echoes no allow-origin")
     void corsPreflightRejectsUnlistedOrigin() {
         given()
