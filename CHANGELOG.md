@@ -38,9 +38,22 @@ Accumulating toward the first release, `26.1.0 "Andromeda"`.
   `jwks` for `private_key_jwt`) creates the client when it does not exist, in a registered tenant,
   through the same planner, refusals and revision rule as an update; the history trigger records the
   creation. No secret is ever declared: a secret field or a secret authentication method fails
-  startup, as does a scope that is not a scope token. A client that exists is never replaced: a
-  registration value stated for it must equal the stored one. This registers one gateway client per
-  tenant without raw SQL.
+  startup. A client that exists is never replaced: a registration value stated for it must equal
+  the stored one. This registers one gateway client per tenant without raw SQL.
+- **A realm's scope catalogue (ADR-IAM-010).** Migration V22 adds `tenant.scopes`, written only by
+  the operator's declaration (a tenant entry's `"scopes": ["openid", ...]`, or `null` for none),
+  under the same revision rule. A realm's discovery document publishes its catalogue as
+  `scopes_supported` (RFC 8414 §2, OpenID Connect Discovery 1.0 §3), and a requested scope outside
+  it is `invalid_scope` at `/token` (RFC 6749 §5.2) and at `/authorize`, signed in or out (RFC 6749
+  §4.1.2.1), even when the client is registered for it; with no scope requested at `/token`, the
+  client's registered scopes must lie within it too. A catalogue holds RFC 6749 §3.3 scope tokens
+  and `openid`; a client created outside its realm's catalogue, or a catalogue that would leave out
+  a scope a client of the realm holds, fails startup. A realm with no catalogue (every realm after
+  the upgrade) publishes `openid profile email` and is bounded by client registration alone, as
+  before. V22 also extends the `security_history` trigger to a realm's catalogue and to every
+  registration column a declaration writes (`client_type`, `auth_method`, `allowed_grants`,
+  `allowed_scopes`, `user_scopes`, `audiences`, `jwks`, `assertion_issuer`, `assertion_subject`),
+  never a secret.
 - OAuth 2.0 Authorization Code flow with mandatory PKCE (S256): `/authorize` → `/token`.
 - RFC 9068 JWT access tokens and OIDC ID tokens, signed with EdDSA (Ed25519).
 - Rotating, single-use refresh tokens with family reuse-detection (RFC 9700 §4.14) and a
