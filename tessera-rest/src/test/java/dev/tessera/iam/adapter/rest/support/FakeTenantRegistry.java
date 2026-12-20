@@ -3,6 +3,7 @@ package dev.tessera.iam.adapter.rest.support;
 import dev.tessera.iam.application.port.out.TenantRegistryPort;
 import dev.tessera.iam.application.port.out.TenantRegistryUnavailableException;
 import dev.tessera.iam.domain.tenancy.RegisteredTenant;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import dev.tessera.iam.domain.tenancy.TenantId;
 import dev.tessera.iam.domain.tenancy.TenantStatus;
@@ -24,6 +25,12 @@ public class FakeTenantRegistry implements TenantRegistryPort {
     private enum Answer { UNREGISTERED, SUSPENDED, UNAVAILABLE, FAPI2 }
 
     private final Map<TenantId, Answer> overrides = new ConcurrentHashMap<>();
+    private final Map<TenantId, ScopeCatalogue> catalogues = new ConcurrentHashMap<>();
+
+    /** {@code tenant} declares {@code catalogue} as its scope catalogue. */
+    public void declareScopes(TenantId tenant, ScopeCatalogue catalogue) {
+        catalogues.put(tenant, catalogue);
+    }
 
     /** {@code tenant} is not in the registry. */
     public void unregister(TenantId tenant) {
@@ -45,17 +52,18 @@ public class FakeTenantRegistry implements TenantRegistryPort {
         overrides.put(tenant, Answer.FAPI2);
     }
 
-    /** {@code tenant} is back to registered, standard and active. */
+    /** {@code tenant} is back to registered, standard and active, with no scope catalogue. */
     public void restore(TenantId tenant) {
         overrides.remove(tenant);
+        catalogues.remove(tenant);
     }
 
     @Override
     public Uni<Optional<RegisteredTenant>> find(TenantId tenantId) {
         Answer override = overrides.get(tenantId);
         if (override == null) {
-            return Uni.createFrom().item(Optional.of(
-                    new RegisteredTenant(tenantId, SecurityProfile.STANDARD, TenantStatus.ACTIVE)));
+            return Uni.createFrom().item(Optional.of(new RegisteredTenant(tenantId, SecurityProfile.STANDARD,
+                    TenantStatus.ACTIVE, catalogues.getOrDefault(tenantId, ScopeCatalogue.NOT_DECLARED))));
         }
         return switch (override) {
             case UNREGISTERED -> Uni.createFrom().item(Optional.empty());

@@ -1,5 +1,6 @@
 package dev.tessera.iam.adapter.rest;
 
+import dev.tessera.iam.application.RealmScopes;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import io.smallrye.mutiny.Uni;
 import dev.tessera.iam.adapter.rest.config.ClientCredentialsConfig;
@@ -30,7 +31,8 @@ import org.jboss.resteasy.reactive.RestResponse;
  * {@code GET /.well-known/openid-configuration} (OpenID Connect Discovery 1.0 / RFC 8414).
  *
  * <p>The document is generated from the enforced capability set
- * ({@link OidcCapabilities#enforced()}): every advertised {@code *_supported} value is
+ * ({@link OidcCapabilities#enforced()}) and the realm's scope catalogue
+ * ({@link OidcCapabilities#forRealm}): every advertised {@code *_supported} value is
  * read from the same declaration the server enforces at request time, so discovery can
  * never advertise a capability the server would reject. The {@code issuer} is taken from
  * server configuration for the resolved realm — it is <strong>never</strong> derived from
@@ -66,6 +68,9 @@ public class DiscoveryResource {
     @Inject
     TrustedClientCertificate clientCertificates;
 
+    @Inject
+    RealmScopes scopes;
+
     @GET
     @Operation(
             operationId = "getOpenIdConfiguration",
@@ -80,16 +85,19 @@ public class DiscoveryResource {
         // issuer), never the Host header.
         RealmKey realm = tenantContext.realm();
         String issuer = issuerFor(realm);
-        // One document for the deployment. Every tenant it serves is on standard: fapi2 is refused
-        // until it is built, so the standard capability set is exactly what is enforced.
-        DiscoveryDocument doc = DiscoveryDocument.forIssuer(
-                issuer, OidcCapabilities.enforced(
-                        SecurityProfile.STANDARD, clientCredentials.enabled(), clientCertificates.believed()));
-        DiscoveryDto dto = DiscoveryDto.from(doc);
-        return Uni.createFrom().item(
-                RestResponse.ResponseBuilder.ok(dto)
-                        .header("Cache-Control", cacheControl())
-                        .build());
+        // Every tenant the deployment serves is on standard: fapi2 is refused until it is built, so
+        // the standard capability set is exactly what is enforced. scopes_supported is the realm's
+        // own catalogue (ADR-IAM-010), the one its token and authorization endpoints bound requests
+        // by; a realm that declares none publishes the server-wide default. An unreadable registry
+        // fails the request (503), never a default.
+        OidcCapabilities enforced = OidcCapabilities.enforced(
+                SecurityProfile.STANDARD, clientCredentials.enabled(), clientCertificates.believed());
+        return scopes.of(realm).map(catalogue -> {
+            DiscoveryDto dto = DiscoveryDto.from(DiscoveryDocument.forIssuer(issuer, enforced.forRealm(catalogue)));
+            return RestResponse.ResponseBuilder.ok(dto)
+                    .header("Cache-Control", cacheControl())
+                    .build();
+        });
     }
 
     /**
