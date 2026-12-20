@@ -42,8 +42,9 @@ import java.util.Set;
  *       assertion claim look the same, in the answer and in the time it takes, and a client of
  *       another tenant is invisible under row-level security);</li>
  *   <li>the client is registered for the grant ({@code unauthorized_client});</li>
- *   <li>every requested scope is registered for it and lies within its realm's scope catalogue
- *       ({@code invalid_scope}, ADR-IAM-010): a scope the realm does not serve is refused even when
+ *   <li>every requested scope is registered for it and lies within the scopes offered in its realm,
+ *       the installation's set narrowed by the realm's catalogue ({@code invalid_scope}, ADR-IAM-010),
+ *       so the effective set is instance ∩ tenant ∩ client: a scope not offered is refused even when
  *       the client is registered for it. With none requested it is granted all its registered
  *       scopes (RFC 6749 §3.3, the pre-defined default), which must lie within the catalogue too:
  *       a default the realm does not serve is refused, never narrowed silently;</li>
@@ -126,7 +127,8 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
                 .flatMap(client -> authenticate(command, client)
                         .flatMap(ok -> profiles.conformingTenant(ok, command.realm(), client, ClientUse.ACTS_FOR_ITSELF))
                         .flatMap(tenant -> tenant != null
-                                ? authorize(command, (ConfidentialClient) client, tenant.profile(), tenant.scopes())
+                                ? authorize(command, (ConfidentialClient) client, tenant.profile(),
+                                        profiles.scopes().effective(tenant))
                                 : failed(AuthorizationError.INVALID_CLIENT, "client authentication failed")));
     }
 

@@ -266,6 +266,21 @@ class ClientCredentialsServiceTest {
     }
 
     @Test
+    @DisplayName("the installation's set is the outer bound: effective = instance ∩ tenant ∩ client")
+    void installationSetBoundsTheGrant() {
+        profiles = StandardProfiles.checkWith(ScopeCatalogue.declared(List.of("openid", "orders.read")),
+                ScopeCatalogue.NOT_DECLARED);
+        assertThat(issue("service", SECRET, "orders.read", List.of())).isInstanceOf(TokenResult.Issued.class);
+        assertFailed(issue("service", SECRET, "orders.write", List.of()), AuthorizationError.INVALID_SCOPE);
+
+        // The realm narrows the installation's set and never widens it.
+        profiles = StandardProfiles.checkWith(ScopeCatalogue.declared(List.of("openid", "orders.read")),
+                ScopeCatalogue.declared(List.of("openid", "orders.write")));
+        assertFailed(issue("service", SECRET, "orders.read", List.of()), AuthorizationError.INVALID_SCOPE);
+        assertFailed(issue("service", SECRET, "orders.write", List.of()), AuthorizationError.INVALID_SCOPE);
+    }
+
+    @Test
     @DisplayName("a catalogue holding every registered scope leaves the default grant as it was")
     void realmCatalogueHoldingTheRegistration() {
         profiles = StandardProfiles.checkWith(ScopeCatalogue.declared(List.of("openid", "orders.read", "orders.write")));

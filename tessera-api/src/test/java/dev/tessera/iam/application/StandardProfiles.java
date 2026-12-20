@@ -26,6 +26,16 @@ public final class StandardProfiles {
                 Optional.of(new RegisteredTenant(tenant, SecurityProfile.STANDARD, TenantStatus.ACTIVE, catalogue))));
     }
 
+    /**
+     * A profile check under which the installation offers {@code offered} and every tenant is on
+     * {@code standard} and declares {@code catalogue}.
+     */
+    public static ClientProfileCheck checkWith(ScopeCatalogue offered, ScopeCatalogue catalogue) {
+        dev.tessera.iam.application.port.out.TenantRegistryPort registry = tenant -> Uni.createFrom().item(
+                Optional.of(new RegisteredTenant(tenant, SecurityProfile.STANDARD, TenantStatus.ACTIVE, catalogue)));
+        return new ClientProfileCheck(registry, new RealmScopes(registry, offered));
+    }
+
     /** Every tenant registered and active, declaring {@code catalogue}. */
     public static RealmScopes scopesWith(ScopeCatalogue catalogue) {
         return new RealmScopes(tenant -> Uni.createFrom().item(
