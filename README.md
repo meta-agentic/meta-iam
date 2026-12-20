@@ -187,13 +187,14 @@ mvn -DskipITs verify
 mvn -pl tessera-server quarkus:dev
 ```
 
-The server listens on `http://localhost:8090` by default. Key endpoints:
+The server listens on `http://localhost:8090` by default, and with `TESSERA_OIDC_ISSUER` unset its
+issuer is `http://localhost:` followed by that port (`quarkus.http.port`). Key endpoints:
 
 | Endpoint | Purpose |
 |----------|---------|
 | `GET /.well-known/openid-configuration` | OIDC discovery document |
 | `GET /.well-known/jwks.json` | JSON Web Key Set (public signing keys) |
-| `GET /authorize` | Authorization Code + PKCE endpoint |
+| `GET` · `POST /authorize` | Authorization Code + PKCE endpoint; a `POST` carries the same parameters as a form (OpenID Connect Core 1.0 §3.1.2.1) |
 | `GET` · `POST /signin` | Hosted sign-in page, reached from `/authorize` when the browser has no session |
 | `POST /token` | Token endpoint (authorization-code, `refresh_token` and `client_credentials` grants) |
 | `POST /introspect` | Token introspection (RFC 7662) |
