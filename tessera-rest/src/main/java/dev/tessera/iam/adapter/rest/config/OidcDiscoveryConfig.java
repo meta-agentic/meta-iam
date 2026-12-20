@@ -25,9 +25,10 @@ public interface OidcDiscoveryConfig {
     /**
      * The exact issuer identifier advertised in discovery and stamped on tokens. The
      * configured value is used verbatim (it is the OIDC {@code iss}); endpoint URLs are
-     * derived from it.
+     * derived from it. Unset, it is {@code http://localhost:} followed by the port the server
+     * listens on, so the default issuer names the default listener.
      */
-    @WithDefault("http://localhost:8080")
+    @WithDefault("http://localhost:${quarkus.http.port:8090}")
     String issuer();
 
     /** JWKS / discovery caching parameters. */
