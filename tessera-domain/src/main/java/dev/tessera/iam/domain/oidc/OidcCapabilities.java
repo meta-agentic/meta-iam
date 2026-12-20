@@ -1,6 +1,7 @@
 package dev.tessera.iam.domain.oidc;
 
 import dev.tessera.iam.domain.signingkey.SigningAlgorithm;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import java.util.Arrays;
 import java.util.List;
@@ -29,7 +30,8 @@ import java.util.List;
  * @param subjectTypesSupported            the OIDC subject identifier types offered
  * @param idTokenSigningAlgValuesSupported the JWS algorithms used to sign ID Tokens
  * @param dpopSigningAlgValuesSupported    the JWS algorithms accepted for DPoP proofs
- * @param scopesSupported                  the OAuth2 scopes offered
+ * @param scopesSupported                  the OAuth2 scopes offered: the realm's scope catalogue,
+ *                                          the same one its requests are bounded by (ADR-IAM-010)
  * @param claimsSupported                  the claims the ID token can carry (OIDC Discovery §3)
  * @param tlsClientCertificateBoundAccessTokens whether the server issues certificate-bound
  *                                          (mTLS sender-constrained) access tokens: only while it
@@ -158,11 +160,31 @@ public record OidcCapabilities(
                 // DPoP algorithm), so discovery advertises exactly that — accepting EdDSA proofs is
                 // a follow-up. "Discovery never lies": this list equals what is enforced.
                 List.of("ES256"),
-                List.of("openid", "profile", "email"),
+                // The server-wide default; a realm that declares a scope catalogue publishes its own
+                // (forRealm), and the same catalogue bounds its requests.
+                ScopeCatalogue.SERVER_DEFAULT,
                 // Exactly what an ID token can carry: the registered claims, the realm claims, and
                 // the profile claims the email and profile scopes release (IssuedTokenClaims).
                 ID_TOKEN_CLAIMS,
                 certificatesBelieved);
+    }
+
+    /**
+     * This capability set for a realm with the given scope catalogue: {@code scopes_supported} is
+     * what the catalogue {@linkplain ScopeCatalogue#published() publishes}, because its token and
+     * authorization endpoints refuse any other value (RFC 8414 §2, OpenID Connect Discovery 1.0 §3).
+     *
+     * @param catalogue the realm's catalogue (never {@code null})
+     * @return the same capability set with the realm's {@code scopes_supported}
+     */
+    public OidcCapabilities forRealm(ScopeCatalogue catalogue) {
+        if (catalogue == null) {
+            throw new IllegalArgumentException("catalogue must not be null");
+        }
+        return new OidcCapabilities(responseTypesSupported, grantTypesSupported, codeChallengeMethodsSupported,
+                tokenEndpointAuthMethodsSupported, tokenEndpointAuthSigningAlgValuesSupported, subjectTypesSupported,
+                idTokenSigningAlgValuesSupported, dpopSigningAlgValuesSupported, catalogue.published(),
+                claimsSupported, tlsClientCertificateBoundAccessTokens);
     }
 
     /**
