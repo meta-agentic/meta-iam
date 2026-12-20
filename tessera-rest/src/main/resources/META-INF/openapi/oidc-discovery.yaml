@@ -105,6 +105,11 @@ components:
         - scopes_supported
         - dpop_signing_alg_values_supported
         - tls_client_certificate_bound_access_tokens
+        - revocation_endpoint
+        - revocation_endpoint_auth_methods_supported
+        - introspection_endpoint
+        - introspection_endpoint_auth_methods_supported
+        - authorization_response_iss_parameter_supported
       properties:
         issuer:
           type: string
@@ -114,6 +119,15 @@ components:
           type: string
         jwks_uri:
           type: string
+        end_session_endpoint:
+          type: string
+          description: RP-initiated logout endpoint (OpenID Connect RP-Initiated Logout 1.0).
+        revocation_endpoint:
+          type: string
+          description: Token revocation endpoint (RFC 7009; RFC 8414 section 2).
+        introspection_endpoint:
+          type: string
+          description: Token introspection endpoint (RFC 7662; RFC 8414 section 2).
         response_types_supported:
           type: array
           items: { type: string }
@@ -131,6 +145,31 @@ components:
           items: { type: string }
         token_endpoint_auth_methods_supported:
           type: array
+          description: >
+            The client authentication methods the token endpoint verifies; "none" while public
+            clients are served.
+          items: { type: string }
+        token_endpoint_auth_signing_alg_values_supported:
+          type: array
+          description: Algorithms accepted for a client assertion; absent when none is accepted.
+          items: { type: string }
+        revocation_endpoint_auth_methods_supported:
+          type: array
+          description: >
+            The client authentication methods the revocation endpoint verifies (stated, because
+            RFC 8414 defaults an omitted member to client_secret_basic alone).
+          items: { type: string }
+        revocation_endpoint_auth_signing_alg_values_supported:
+          type: array
+          description: Algorithms accepted for a client assertion at the revocation endpoint.
+          items: { type: string }
+        introspection_endpoint_auth_methods_supported:
+          type: array
+          description: The client authentication methods the introspection endpoint verifies.
+          items: { type: string }
+        introspection_endpoint_auth_signing_alg_values_supported:
+          type: array
+          description: Algorithms accepted for a client assertion at the introspection endpoint.
           items: { type: string }
         scopes_supported:
           type: array
@@ -138,8 +177,14 @@ components:
         dpop_signing_alg_values_supported:
           type: array
           items: { type: string }
+        claims_supported:
+          type: array
+          items: { type: string }
         tls_client_certificate_bound_access_tokens:
           type: boolean
+        authorization_response_iss_parameter_supported:
+          type: boolean
+          description: Every authorization response carries the iss parameter (RFC 9207).
     JwkSet:
       type: object
       description: A JWK Set (RFC 7517 section 5).

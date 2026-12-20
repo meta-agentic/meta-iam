@@ -119,7 +119,10 @@ class ClientAssertionFlowTest extends AuthorizationCodeFlowSupport {
                 .when().get("/.well-known/openid-configuration")
                 .then().statusCode(200)
                 .body("token_endpoint_auth_methods_supported",
-                        Matchers.contains("client_secret_basic", "client_secret_post", "private_key_jwt"))
-                .body("token_endpoint_auth_signing_alg_values_supported", Matchers.contains("ES256", "PS256", "RS256"));
+                        Matchers.contains("client_secret_basic", "client_secret_post", "private_key_jwt", "none"))
+                .body("token_endpoint_auth_signing_alg_values_supported", Matchers.contains("ES256", "PS256", "RS256"))
+                .body("revocation_endpoint_auth_signing_alg_values_supported", Matchers.contains("ES256", "PS256", "RS256"))
+                .body("introspection_endpoint_auth_signing_alg_values_supported",
+                        Matchers.contains("ES256", "PS256", "RS256"));
     }
 }
