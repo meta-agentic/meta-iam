@@ -2,7 +2,9 @@ package dev.tessera.iam.domain.oidc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
+import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -76,5 +78,18 @@ class OidcCapabilitiesTest {
         assertThat(caps.tokenEndpointAuthSigningAlgValuesSupported())
                 .containsExactly("ES256", "PS256", "RS256")
                 .noneMatch(alg -> alg.startsWith("HS") || alg.equals("none"));
+    }
+
+    @Test
+    @DisplayName("a realm's capability set publishes its scope catalogue, and nothing else changes")
+    void forRealmPublishesTheCatalogue() {
+        OidcCapabilities caps = OidcCapabilities.enforced(true);
+
+        OidcCapabilities realm = caps.forRealm(ScopeCatalogue.declared(List.of("openid", "orders.read")));
+
+        assertThat(realm.scopesSupported()).containsExactly("openid", "orders.read");
+        assertThat(realm.grantTypesSupported()).isEqualTo(caps.grantTypesSupported());
+        assertThat(realm.claimsSupported()).isEqualTo(caps.claimsSupported());
+        assertThat(caps.forRealm(ScopeCatalogue.NOT_DECLARED)).isEqualTo(caps);
     }
 }
