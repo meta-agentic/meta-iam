@@ -48,7 +48,7 @@ public interface SigningKeyConfig {
      * {@code iam.oidc.issuer}: {@code IssuerConsistencyCheck} in the launcher aborts startup
      * when the two resolved values disagree, naming both.
      */
-    @WithDefault("${iam.oidc.issuer:http://localhost:8080}")
+    @WithDefault("${iam.oidc.issuer:http://localhost:${quarkus.http.port:8090}}")
     String issuer();
 
     /** Maximum age an ACTIVE key may sign for before it is due to retire. */
