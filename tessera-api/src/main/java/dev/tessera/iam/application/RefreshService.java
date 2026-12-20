@@ -342,8 +342,10 @@ public final class RefreshService implements RefreshUseCase {
         Uni<String> accessUni = signer.sign(authoritativeRealm, "at+jwt",
                 IssuedTokenClaims.withRealm(accessClaims, authoritativeRealm));
         Uni<String> idUni = family.grantedScopes().contains("openid")
-                ? ProfileClaims.idToken(userProfiles, issuer, family.userId(), command.clientId(), null,
-                                now, now.plus(idTokenTtl), authoritativeRealm, family.grantedScopes())
+                ? profiles.scopes().of(authoritativeRealm)
+                        .flatMap(offered -> ProfileClaims.idToken(userProfiles, issuer, family.userId(),
+                                command.clientId(), null, now, now.plus(idTokenTtl), authoritativeRealm,
+                                family.grantedScopes(), offered))
                         .flatMap(claims -> signer.sign(authoritativeRealm, "JWT", claims))
                 : Uni.createFrom().nullItem();
         return Uni.combine().all().unis(accessUni, idUni).asTuple()

@@ -226,8 +226,10 @@ public final class TokenService implements TokenUseCase {
 
         boolean openId = scopes.contains("openid");
         Uni<String> idUni = openId
-                ? ProfileClaims.idToken(userProfiles, issuer, grant.subjectId(), command.clientId(),
-                                grant.nonce(), now, now.plus(idTokenTtl), command.realm(), scopes)
+                ? profiles.scopes().of(command.realm())
+                        .flatMap(offered -> ProfileClaims.idToken(userProfiles, issuer, grant.subjectId(),
+                                command.clientId(), grant.nonce(), now, now.plus(idTokenTtl), command.realm(), scopes,
+                                offered))
                         .flatMap(claims -> signer.sign(command.realm(), "JWT", claims))
                 : Uni.createFrom().nullItem();
 

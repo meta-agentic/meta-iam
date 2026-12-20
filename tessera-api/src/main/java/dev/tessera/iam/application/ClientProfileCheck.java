@@ -21,13 +21,31 @@ public final class ClientProfileCheck {
     private static final System.Logger LOG = System.getLogger(ClientProfileCheck.class.getName());
 
     private final TenantRegistryPort registry;
+    private final RealmScopes scopes;
 
-    /** @param registry the tenant registry (never {@code null}) */
-    public ClientProfileCheck(TenantRegistryPort registry) {
-        if (registry == null) {
-            throw new IllegalArgumentException("registry must not be null");
+    /**
+     * @param registry the tenant registry (never {@code null})
+     * @param scopes   the scopes offered per realm, over the same registry (never {@code null})
+     */
+    public ClientProfileCheck(TenantRegistryPort registry, RealmScopes scopes) {
+        if (registry == null || scopes == null) {
+            throw new IllegalArgumentException("registry and scopes must not be null");
         }
         this.registry = registry;
+        this.scopes = scopes;
+    }
+
+    /** With no installation scope set configured. */
+    public ClientProfileCheck(TenantRegistryPort registry) {
+        this(registry, new RealmScopes(registry));
+    }
+
+    /**
+     * The scopes offered per realm (ADR-IAM-010): what bounds the scopes a grant issues, and the profile
+     * claims an ID token releases.
+     */
+    public RealmScopes scopes() {
+        return scopes;
     }
 
     /**
