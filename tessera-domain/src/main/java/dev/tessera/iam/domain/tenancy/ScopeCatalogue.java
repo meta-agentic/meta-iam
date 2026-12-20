@@ -6,17 +6,19 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * The scope values a realm serves (ADR-IAM-010, "A realm's scope catalogue"): what its discovery
- * document publishes as {@code scopes_supported} (RFC 8414 §2, OpenID Connect Discovery 1.0 §3), and
- * the bound every requested scope must be within at its token and authorization endpoints, whatever
- * the client is registered for ({@code invalid_scope}, RFC 6749 §5.2 and §4.1.2.1).
+ * A set of scope values offered at one level (ADR-IAM-010, "A realm's scope catalogue"): the
+ * installation's, or a realm's, which only narrows the installation's ({@link #narrowedBy}). The
+ * effective set bounds every requested scope at the token and authorization endpoints, whatever the
+ * client is registered for ({@code invalid_scope}, RFC 6749 §5.2 and §4.1.2.1), and is what discovery
+ * publishes as {@code scopes_supported} where it can be exact (RFC 8414 §2, OpenID Connect Discovery
+ * 1.0 §3).
  *
- * <p>A realm either has a declared catalogue or none. A declared one is a non-empty set of RFC 6749
+ * <p>A level either declares a catalogue or none. A declared one is a non-empty set of RFC 6749
  * §3.3 scope tokens that holds {@code openid}, because an OpenID Provider supports that scope
- * (OpenID Connect Discovery 1.0 §3, OpenID Connect Core 1.0 §3.1.2.1). A realm with none
- * {@linkplain #NOT_DECLARED} behaves as it did before catalogues existed: it publishes the
- * {@linkplain #SERVER_DEFAULT server-wide default} and bounds a request only by the client's
- * registration.
+ * (OpenID Connect Discovery 1.0 §3, OpenID Connect Core 1.0 §3.1.2.1), so {@code openid} is always
+ * offered. A level with none ({@linkplain #NOT_DECLARED}) narrows nothing: where no level declares
+ * one, discovery publishes the {@linkplain #SERVER_DEFAULT server-wide default} and a request is
+ * bounded only by the client's registration, as before catalogues existed.
  *
  * <p>Immutable; equal when both are undeclared or both declare the same values in the same order.
  */
@@ -87,7 +89,28 @@ public final class ScopeCatalogue {
                 && scope.chars().allMatch(c -> c == 0x21 || (c >= 0x23 && c <= 0x5B) || (c >= 0x5D && c <= 0x7E));
     }
 
-    /** Whether the realm declares a catalogue. */
+    /**
+     * This set narrowed by an inner level's: their intersection, in this set's order. A level that
+     * declares none narrows nothing, so the result is the other one. The result holds {@code openid}
+     * whenever both are declared, since each does.
+     *
+     * @param inner the inner level's catalogue (never {@code null})
+     * @return the effective catalogue
+     */
+    public ScopeCatalogue narrowedBy(ScopeCatalogue inner) {
+        if (inner == null) {
+            throw new IllegalArgumentException("inner must not be null");
+        }
+        if (declared == null) {
+            return inner;
+        }
+        if (inner.declared == null) {
+            return this;
+        }
+        return new ScopeCatalogue(declared.stream().filter(inner.declared::contains).toList());
+    }
+
+    /** Whether this level declares a catalogue. */
     public boolean isDeclared() {
         return declared != null;
     }
