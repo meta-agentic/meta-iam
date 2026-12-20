@@ -95,4 +95,40 @@ public record ProblemResponse(String type, String title, int status, String deta
                 .entity(body)
                 .build();
     }
+
+    /**
+     * Builds a 413 problem response for a request whose declared body is larger than the endpoint
+     * reads. Carries {@code Cache-Control: no-store}.
+     */
+    public static Response contentTooLarge(long maxBytes) {
+        ProblemResponse body =
+                new ProblemResponse(
+                        "about:blank",
+                        "Content Too Large",
+                        413,
+                        "The request body is larger than " + maxBytes + " bytes.");
+        return Response.status(413)
+                .type(MEDIA_TYPE)
+                .header("Cache-Control", "no-store")
+                .entity(body)
+                .build();
+    }
+
+    /**
+     * Builds a 411 problem response for a request whose body has no declared length where the
+     * endpoint bounds it before reading. Carries {@code Cache-Control: no-store}.
+     */
+    public static Response lengthRequired() {
+        ProblemResponse body =
+                new ProblemResponse(
+                        "about:blank",
+                        "Length Required",
+                        411,
+                        "The request body must declare its length.");
+        return Response.status(411)
+                .type(MEDIA_TYPE)
+                .header("Cache-Control", "no-store")
+                .entity(body)
+                .build();
+    }
 }

@@ -117,6 +117,11 @@ class CredentialBudgetCapTest {
             }
 
             @Override
+            public long authorizeFormMaxBytes() {
+                return 8192;
+            }
+
+            @Override
             public int credentialFailureBurst() {
                 return 3;
             }

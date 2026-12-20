@@ -3,6 +3,7 @@ package dev.tessera.iam.adapter.rest;
 import io.smallrye.mutiny.Uni;
 import dev.tessera.iam.adapter.rest.config.OidcDiscoveryConfig;
 import dev.tessera.iam.adapter.rest.dto.OAuthErrorDto;
+import dev.tessera.iam.adapter.rest.ratelimit.FormClientRateLimited;
 import dev.tessera.iam.adapter.rest.ratelimit.RateLimited;
 import dev.tessera.iam.adapter.rest.signin.SignInCookies;
 import dev.tessera.iam.adapter.rest.tenancy.SubjectHeaders;
@@ -126,9 +127,11 @@ public class AuthorizeResource {
     /**
      * The same authorization request sent as a form (OpenID Connect Core 1.0 §3.1.2.1), answered
      * exactly as {@link #authorize} answers it. Parameters in the query string of a {@code POST} are
-     * not read.
+     * not read. Its {@code client_id} is rate limited from the form, in the bucket a {@code GET} with
+     * that {@code client_id} spends ({@link FormClientRateLimited}).
      */
     @POST
+    @FormClientRateLimited
     @Consumes(MediaType.APPLICATION_FORM_URLENCODED)
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(
