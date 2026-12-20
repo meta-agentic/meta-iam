@@ -123,6 +123,59 @@ class DiscoveryEndpointTest {
     }
 
     @Test
+    @DisplayName("revocation and introspection endpoints, their methods, and RFC 9207 iss support are advertised")
+    void revocationIntrospectionAndIssAreAdvertised() {
+        given()
+                .header("X-Tenant-Id", UUID.randomUUID().toString())
+                .when()
+                .get("/.well-known/openid-configuration")
+                .then()
+                .statusCode(200)
+                .body("revocation_endpoint", equalTo(CONFIGURED_ISSUER + "/revoke"))
+                .body("introspection_endpoint", equalTo(CONFIGURED_ISSUER + "/introspect"))
+                .body("authorization_response_iss_parameter_supported", equalTo(true))
+                .body("revocation_endpoint_auth_methods_supported",
+                        contains("client_secret_basic", "client_secret_post", "private_key_jwt", "none"))
+                .body("introspection_endpoint_auth_methods_supported",
+                        contains("client_secret_basic", "client_secret_post", "private_key_jwt"))
+                .body("revocation_endpoint_auth_signing_alg_values_supported", contains("ES256", "PS256", "RS256"))
+                .body("introspection_endpoint_auth_signing_alg_values_supported", contains("ES256", "PS256", "RS256"));
+    }
+
+    @Test
+    @DisplayName("the token endpoint lists exactly the verified methods: the secret ones, private_key_jwt and none")
+    void tokenEndpointMethodsAreTheVerifiedOnes() {
+        given()
+                .header("X-Tenant-Id", UUID.randomUUID().toString())
+                .when()
+                .get("/.well-known/openid-configuration")
+                .then()
+                .statusCode(200)
+                .body("token_endpoint_auth_methods_supported",
+                        contains("client_secret_basic", "client_secret_post", "private_key_jwt", "none"))
+                .body("token_endpoint_auth_methods_supported", not(hasItem("tls_client_auth")))
+                .body("scopes_supported", contains("openid", "profile", "email"))
+                .body("claims_supported", hasItem("email"))
+                .body("claims_supported", hasItem("name"));
+    }
+
+    @Test
+    @DisplayName("the advertised revocation and introspection endpoints answer a POST (401 without a client), not 404")
+    void revocationAndIntrospectionAreServed() {
+        for (String path : List.of("/revoke", "/introspect")) {
+            given()
+                    .header("X-Tenant-Id", UUID.randomUUID().toString())
+                    .contentType("application/x-www-form-urlencoded")
+                    .formParam("token", "anything")
+                    .when()
+                    .post(path)
+                    .then()
+                    .statusCode(401)
+                    .body("error", equalTo("invalid_client"));
+        }
+    }
+
+    @Test
     @DisplayName("no symmetric HS* signing algorithm is ever advertised")
     void noSymmetricSigningAlg() {
         given()
