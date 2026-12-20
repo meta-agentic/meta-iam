@@ -32,6 +32,15 @@ Accumulating toward the first release, `26.1.0 "Andromeda"`.
   `oauth_client.grants_valid_after` (a refresh family created before it is refused at refresh) and
   `security_history`, written by trigger on any change to those columns, raw SQL included, to which
   the application role has no privilege.
+- **The operator's declaration creates clients (ADR-IAM-009 D5, "Creating a client").** A client
+  entry in `iam.security.declaration-file` that states a registration (`auth_method`, `grants`,
+  `scopes`, `audiences`, and `assertion_issuer` with `assertion_subject` for `workload_identity` or
+  `jwks` for `private_key_jwt`) creates the client when it does not exist, in a registered tenant,
+  through the same planner, refusals and revision rule as an update; the history trigger records the
+  creation. No secret is ever declared: a secret field or a secret authentication method fails
+  startup, as does a scope that is not a scope token. A client that exists is never replaced: a
+  registration value stated for it must equal the stored one. This registers one gateway client per
+  tenant without raw SQL.
 - OAuth 2.0 Authorization Code flow with mandatory PKCE (S256): `/authorize` → `/token`.
 - RFC 9068 JWT access tokens and OIDC ID tokens, signed with EdDSA (Ed25519).
 - Rotating, single-use refresh tokens with family reuse-detection (RFC 9700 §4.14) and a
