@@ -66,7 +66,10 @@ class DeclaredWorkloadClientIT {
     static final String AUDIENCE = "https://orders.example";
     private static final String JWT_BEARER = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
-    /** The database-backed assembly, with the tenant registered, the platform trusted and the declaration named. */
+    /**
+     * The database-backed assembly, with the tenant registered, the installation offering orders.read, the
+     * platform trusted and the declaration named.
+     */
     public static class Profile implements QuarkusTestProfile {
 
         @Override
@@ -74,6 +77,7 @@ class DeclaredWorkloadClientIT {
             Map<String, String> config = new HashMap<>(new DatabaseBackedProfile().getConfigOverrides());
             config.put("iam.tenancy.registered-tenants", TENANT + "," + OTHER_TENANT);
             config.put("iam.security.declaration-file", declarationFile().toString());
+            config.put("iam.oidc.scopes-offered", "openid,profile,email,orders.read");
             String trusted = "iam.client-assertion.trusted-issuers.platform.";
             config.put(trusted + "issuer", PLATFORM);
             config.put(trusted + "jwks-uri", PLATFORM + "/jwks");
@@ -194,16 +198,16 @@ class DeclaredWorkloadClientIT {
     }
 
     @Test
-    @DisplayName("each realm's discovery document publishes its own scope catalogue, the declared one or the default")
-    void discoveryPublishesEachRealmsCatalogue() {
+    @DisplayName("in multi-tenant mode discovery publishes the installation's set, whatever a realm declares")
+    void multiTenantDiscoveryPublishesTheInstallationSet() {
         given().header("X-Tenant-Id", TENANT)
                 .when().get("/.well-known/openid-configuration")
                 .then().statusCode(200)
-                .body("scopes_supported", Matchers.contains("openid", "orders.read"));
+                .body("scopes_supported", Matchers.contains("openid", "profile", "email", "orders.read"));
         given().header("X-Tenant-Id", OTHER_TENANT)
                 .when().get("/.well-known/openid-configuration")
                 .then().statusCode(200)
-                .body("scopes_supported", Matchers.contains("openid", "profile", "email"));
+                .body("scopes_supported", Matchers.contains("openid", "profile", "email", "orders.read"));
     }
 
     /**
