@@ -68,6 +68,8 @@ class SignInServiceTest {
             ClientId.generate(), REALM, Set.<GrantType>of(new AuthorizationCode()), Set.of(REGISTERED), Set.of(),
             null, Set.of(), Set.of("https://api.example/"));
     private int secrets;
+    /** The realm's scope catalogue; none declared unless a test says otherwise. */
+    private RealmScopes scopes = StandardProfiles.NO_CATALOGUE;
 
     private final PendingAuthorizationStorePort store = new PendingAuthorizationStorePort() {
         @Override
@@ -147,7 +149,7 @@ class SignInServiceTest {
                 return "secret-" + (++secrets);
             }
         };
-        return new SignInService(clients, consentStore, authorize, login, store, ids, clock, LIFETIME);
+        return new SignInService(clients, consentStore, authorize, login, store, ids, clock, LIFETIME, scopes);
     }
 
     private static AuthorizationRequest request(String clientId, String redirectUri) {
@@ -188,6 +190,26 @@ class SignInServiceTest {
         assertThat(unknown).isInstanceOf(BeginResult.Refused.class);
         assertThat(unregistered).isInstanceOfSatisfying(BeginResult.Refused.class,
                 refused -> assertThat(refused.error()).isEqualTo(AuthorizationError.INVALID_REQUEST));
+        assertThat(entries).isEmpty();
+    }
+
+    @Test
+    @DisplayName("a registered scope outside the realm's catalogue is refused before anything is parked")
+    void scopeOutsideTheRealmCatalogueIsRefusedBeforeParking() {
+        client = new PublicClient(ClientId.generate(), REALM, Set.<GrantType>of(new AuthorizationCode()),
+                Set.of(REGISTERED), Set.of(), null, Set.of("profile"), Set.of("https://api.example/"));
+        scopes = StandardProfiles.scopesWith(
+                dev.tessera.iam.domain.tenancy.ScopeCatalogue.declared(List.of("openid", "email")));
+        AuthorizationRequest wider = new AuthorizationRequest(REALM, CLIENT_ID, REGISTERED, Set.of("openid", "profile"),
+                "state-1", null, CodeChallenge.s256(CHALLENGE));
+
+        assertThat(service().begin(wider).await().indefinitely()).isInstanceOfSatisfying(BeginResult.Refused.class,
+                refused -> {
+                    assertThat(refused.error()).isEqualTo(AuthorizationError.INVALID_SCOPE);
+                    assertThat(refused.redirectable()).isTrue();
+                });
+        assertThat(service().beginConsent(wider, SUBJECT).await().indefinitely())
+                .isInstanceOf(BeginResult.Refused.class);
         assertThat(entries).isEmpty();
     }
 

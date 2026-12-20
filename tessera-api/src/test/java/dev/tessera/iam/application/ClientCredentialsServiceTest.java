@@ -31,6 +31,7 @@ import dev.tessera.iam.domain.client.grant.ClientCredentials;
 import dev.tessera.iam.domain.client.grant.GrantType;
 import dev.tessera.iam.domain.tenancy.BaselineId;
 import dev.tessera.iam.domain.tenancy.RealmKey;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.TenantId;
 import dev.tessera.iam.domain.token.ClaimSet;
 import io.smallrye.mutiny.Uni;
@@ -70,6 +71,8 @@ class ClientCredentialsServiceTest {
     private final List<ClientId> keyLookups = new ArrayList<>();
     private final List<AssertionTrust> assertionChecks = new ArrayList<>();
     private final List<ReplayBudget> assertionBudgets = new ArrayList<>();
+    /** The tenant registry the grant reads; every tenant on standard with no catalogue unless a test says otherwise. */
+    private ClientProfileCheck profiles = StandardProfiles.CHECK;
 
     /** Every client lives in tenant A only: the registry is realm-scoped like the real one. */
     private Map<String, Client> clientsOfTenantA() {
@@ -180,7 +183,7 @@ class ClientCredentialsServiceTest {
                 : new DpopProofValidatorPort.Result.Invalid("bad proof"));
         SenderConstraintResolver senders = new SenderConstraintResolver(dpop, events::add, ISSUER + "/token", deployment);
         return new ClientCredentialsService(clients, secrets, keys, assertions, claimSource, signer, ids,
-                Clock.fixed(NOW, ZoneOffset.UTC), ISSUER, TTL, senders, StandardProfiles.CHECK);
+                Clock.fixed(NOW, ZoneOffset.UTC), ISSUER, TTL, senders, profiles);
     }
 
     private TokenResult issue(String clientId, String secret, String scope, List<String> resources) {
@@ -241,6 +244,34 @@ class ClientCredentialsServiceTest {
         assertThat(issue("service", SECRET, "orders.read", List.of()))
                 .isInstanceOfSatisfying(TokenResult.Issued.class, i -> assertThat(i.scope()).isEqualTo("orders.read"));
         assertFailed(issue("service", SECRET, "orders.read admin", List.of()), AuthorizationError.INVALID_SCOPE);
+    }
+
+    @Test
+    @DisplayName("a registered scope outside the realm's catalogue is invalid_scope, and so is a default outside it")
+    void realmCatalogueBoundsTheGrant() {
+        profiles = StandardProfiles.checkWith(ScopeCatalogue.declared(List.of("openid", "orders.read")));
+
+        assertThat(issue("service", SECRET, "orders.read", List.of()))
+                .isInstanceOfSatisfying(TokenResult.Issued.class, i -> assertThat(i.scope()).isEqualTo("orders.read"));
+        signed.set(null);
+        assertThat(issue("service", SECRET, "orders.write", List.of())).isInstanceOfSatisfying(TokenResult.Failed.class,
+                failed -> {
+                    assertThat(failed.error()).isEqualTo(AuthorizationError.INVALID_SCOPE);
+                    assertThat(failed.description()).contains("not served in this realm");
+                });
+        // RFC 6749 §3.3: the pre-defined default (all registered scopes) holds orders.write, which the
+        // realm does not serve, so the request fails rather than being narrowed silently.
+        assertFailed(issue("service", SECRET, null, List.of()), AuthorizationError.INVALID_SCOPE);
+        assertThat(signed.get()).as("nothing was signed for a refused scope").isNull();
+    }
+
+    @Test
+    @DisplayName("a catalogue holding every registered scope leaves the default grant as it was")
+    void realmCatalogueHoldingTheRegistration() {
+        profiles = StandardProfiles.checkWith(ScopeCatalogue.declared(List.of("openid", "orders.read", "orders.write")));
+
+        assertThat(issue("service", SECRET, null, List.of())).isInstanceOfSatisfying(TokenResult.Issued.class,
+                i -> assertThat(i.scope()).isEqualTo("orders.read orders.write"));
     }
 
     @Test

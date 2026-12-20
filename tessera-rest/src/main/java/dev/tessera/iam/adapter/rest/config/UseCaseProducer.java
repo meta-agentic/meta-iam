@@ -8,6 +8,7 @@ import dev.tessera.iam.application.AdmittedRefreshUseCase;
 import dev.tessera.iam.application.AdmittedTokenUseCase;
 import dev.tessera.iam.application.ClientCredentialsService;
 import dev.tessera.iam.application.ClientProfileCheck;
+import dev.tessera.iam.application.RealmScopes;
 import dev.tessera.iam.application.ConsentService;
 import dev.tessera.iam.application.EndSessionService;
 import dev.tessera.iam.application.IntrospectService;
@@ -82,8 +83,9 @@ public class UseCaseProducer {
             AuthorizationCodeStorePort codeStore,
             OpaqueIdentifierPort identifiers,
             Clock clock,
-            AuthFlowConfig authFlow) {
-        return new AuthorizationService(clients, consents, codeStore, identifiers, clock, authFlow.codeTtl());
+            AuthFlowConfig authFlow,
+            RealmScopes scopes) {
+        return new AuthorizationService(clients, consents, codeStore, identifiers, clock, authFlow.codeTtl(), scopes);
     }
 
     @Produces
@@ -96,9 +98,10 @@ public class UseCaseProducer {
             PendingAuthorizationStorePort pending,
             OpaqueIdentifierPort identifiers,
             Clock clock,
-            AuthFlowConfig authFlow) {
+            AuthFlowConfig authFlow,
+            RealmScopes scopes) {
         return new SignInService(
-                clients, consents, authorize, login, pending, identifiers, clock, authFlow.signInTtl());
+                clients, consents, authorize, login, pending, identifiers, clock, authFlow.signInTtl(), scopes);
     }
 
     /**
@@ -121,6 +124,16 @@ public class UseCaseProducer {
     @ApplicationScoped
     ClientProfileCheck clientProfileCheck(TenantRegistryPort registry) {
         return new ClientProfileCheck(registry);
+    }
+
+    /**
+     * A realm's scope catalogue (ADR-IAM-010), read by the authorization endpoint and its sign-in and
+     * consent steps before any client authenticates; the token endpoint reads it with the profile.
+     */
+    @Produces
+    @ApplicationScoped
+    RealmScopes realmScopes(TenantRegistryPort registry) {
+        return new RealmScopes(registry);
     }
 
     /**

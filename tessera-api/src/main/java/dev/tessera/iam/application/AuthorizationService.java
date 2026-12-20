@@ -39,14 +39,18 @@ public final class AuthorizationService implements AuthorizeUseCase {
     private final OpaqueIdentifierPort identifiers;
     private final Clock clock;
     private final Duration codeTtl;
+    private final RealmScopes scopes;
 
+    /** @param scopes the realm's scope catalogue, which bounds every requested scope (ADR-IAM-010) */
     public AuthorizationService(
             ClientRepositoryPort clients,
             ConsentStorePort consents,
             AuthorizationCodeStorePort codeStore,
             OpaqueIdentifierPort identifiers,
             Clock clock,
-            Duration codeTtl) {
+            Duration codeTtl,
+            RealmScopes scopes) {
+        this.scopes = requireNonNull(scopes, "scopes");
         this.clients = requireNonNull(clients, "clients");
         this.consents = requireNonNull(consents, "consents");
         this.codeStore = requireNonNull(codeStore, "codeStore");
@@ -67,9 +71,9 @@ public final class AuthorizationService implements AuthorizeUseCase {
             throw new IllegalArgumentException("subjectId must not be blank");
         }
 
-        return clients.findByClientId(request.realm(), request.clientId())
+        return scopes.of(request.realm()).flatMap(catalogue -> clients.findByClientId(request.realm(), request.clientId())
                 .flatMap(client -> {
-                    AuthorizeResult.Failed refusal = ClientRequestCheck.refusal(client, request);
+                    AuthorizeResult.Failed refusal = ClientRequestCheck.refusal(client, request, catalogue);
                     if (refusal != null) {
                         return Uni.createFrom().item((AuthorizeResult) refusal);
                     }
@@ -77,7 +81,7 @@ public final class AuthorizationService implements AuthorizeUseCase {
                             .flatMap(consented -> consented
                                     ? issueCode(request, client, subjectId)
                                     : Uni.createFrom().item((AuthorizeResult) new AuthorizeResult.ConsentRequired()));
-                });
+                }));
     }
 
     private Uni<AuthorizeResult> issueCode(AuthorizationRequest request, Client client, String subjectId) {
