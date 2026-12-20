@@ -39,4 +39,17 @@ class TenantRegistrationTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("iam.tenancy.fixed-tenant");
     }
+
+    @org.junit.jupiter.api.Test
+    @org.junit.jupiter.api.DisplayName("the installation's scope set is none when unset, and refuses to boot when it is not scope tokens holding openid")
+    void scopesOffered() {
+        assertThat(TenantRegistration.scopesOffered(java.util.Optional.empty()))
+                .isEqualTo(dev.tessera.iam.domain.tenancy.ScopeCatalogue.NOT_DECLARED);
+        assertThat(TenantRegistration.scopesOffered(java.util.Optional.of(java.util.List.of("openid", "orders.read")))
+                .published()).containsExactly("openid", "orders.read");
+        assertThatThrownBy(() -> TenantRegistration.scopesOffered(java.util.Optional.of(java.util.List.of("openid", "a b"))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("iam.oidc.scopes-offered");
+        assertThatThrownBy(() -> TenantRegistration.scopesOffered(java.util.Optional.of(java.util.List.of("email"))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("openid");
+    }
 }

@@ -849,4 +849,31 @@ class SecurityDeclarationPlannerTest {
     void creationWithNoCatalogue() {
         assertThat(plan(declaring(creating(workload())), DEFAULT, NO_CLIENT).creations()).hasSize(1);
     }
+
+    private static final Policy OFFERING_ORDERS = new Policy(SecurityProfile.STANDARD, false, false, ISSUER,
+            ScopeCatalogue.declared(List.of("openid", "profile", "orders.read")));
+
+    @Test
+    @DisplayName("a realm's catalogue only narrows the installation's set: a scope outside it fails startup")
+    void catalogueOutsideTheInstallationSetFails() {
+        assertThatThrownBy(() -> plan(declaringCatalogue(List.of("openid", "billing.read")), OFFERING_ORDERS,
+                registered(ScopeCatalogue.NOT_DECLARED)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("scopes holds billing.read").hasMessageContaining("iam.oidc.scopes-offered");
+        assertThat(plan(declaringCatalogue(List.of("openid", "orders.read")), OFFERING_ORDERS,
+                registered(ScopeCatalogue.NOT_DECLARED)).tenants()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("a created client's scope must be offered by the installation and its realm both")
+    void creationBoundedByInstanceAndRealm() {
+        Policy billingOnly = new Policy(SecurityProfile.STANDARD, false, false, ISSUER,
+                ScopeCatalogue.declared(List.of("openid", "billing.read")));
+        assertThatThrownBy(() -> plan(declaring(creating(workload())), billingOnly, NO_CLIENT))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("scopes holds orders.read");
+        assertThat(plan(declaring(creating(workload())), OFFERING_ORDERS, NO_CLIENT).creations()).hasSize(1);
+        assertThatThrownBy(() -> plan(declaring(creating(workload())), OFFERING_ORDERS,
+                registered(ScopeCatalogue.declared(List.of("openid", "profile")))))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("scopes holds orders.read");
+    }
 }

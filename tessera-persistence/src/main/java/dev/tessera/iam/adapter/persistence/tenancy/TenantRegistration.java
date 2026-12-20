@@ -5,6 +5,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Policy;
 import dev.tessera.iam.domain.client.SenderBinding;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -88,15 +89,37 @@ public class TenantRegistration implements FlywayConfigurationCustomizer {
     @ConfigProperty(name = "iam.oidc.issuer")
     Optional<String> issuer;
 
+    /** The installation's scope set, which a declared realm catalogue and a created client only narrow. */
+    @Inject
+    @ConfigProperty(name = "iam.oidc.scopes-offered")
+    Optional<List<String>> scopesOffered;
+
     @Override
     public void customize(FluentConfiguration configuration) {
         Set<UUID> declared = declaredTenants(registeredTenants, fixedTenant);
         Optional<SecurityDeclaration> declaration = readDeclaration(declarationFile, fixedTenant, declarationMaxBytes);
         Policy policy = new Policy(parseMinimum(minimumProfile), allowUnboundClients,
-                SenderBinding.certificatesBelieved(trustCertificateHeader, fixed(fixedTenant).isPresent()), issuer.map(String::trim).orElse(""));
+                SenderBinding.certificatesBelieved(trustCertificateHeader, fixed(fixedTenant).isPresent()), issuer.map(String::trim).orElse(""),
+                scopesOffered(scopesOffered));
         List<Callback> callbacks = new ArrayList<>(List.of(configuration.getCallbacks()));
         callbacks.add(new RegisterAfterMigrate(declared, declaration, policy));
         configuration.callbacks(callbacks.toArray(Callback[]::new));
+    }
+
+    /**
+     * The installation's scope set: none when unset.
+     *
+     * @throws IllegalStateException if a value is not an RFC 6749 scope token or the set lacks openid
+     */
+    static ScopeCatalogue scopesOffered(Optional<List<String>> configured) {
+        if (configured.isEmpty()) {
+            return ScopeCatalogue.NOT_DECLARED;
+        }
+        try {
+            return ScopeCatalogue.declared(configured.get());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("iam.oidc.scopes-offered is refused: " + e.getMessage(), e);
+        }
     }
 
     /**
