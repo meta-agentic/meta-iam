@@ -29,6 +29,18 @@ import java.util.List;
  * @param dpopSigningAlgValuesSupported   algorithms accepted for DPoP proofs
  * @param claimsSupported                 claims the ID token can carry (OIDC Discovery §3)
  * @param tlsClientCertificateBoundAccessTokens whether access tokens are certificate-bound
+ * @param revocationEndpoint              the token revocation endpoint URL (RFC 7009)
+ * @param revocationEndpointAuthMethodsSupported client authentication methods at the revocation
+ *                                          endpoint
+ * @param revocationEndpointAuthSigningAlgValuesSupported algorithms accepted for a client assertion
+ *                                          there
+ * @param introspectionEndpoint           the token introspection endpoint URL (RFC 7662)
+ * @param introspectionEndpointAuthMethodsSupported client authentication methods at the
+ *                                          introspection endpoint
+ * @param introspectionEndpointAuthSigningAlgValuesSupported algorithms accepted for a client
+ *                                          assertion there
+ * @param authorizationResponseIssParameterSupported whether authorization responses carry
+ *                                          {@code iss} (RFC 9207)
  */
 public record DiscoveryDocument(
         String issuer,
@@ -46,7 +58,14 @@ public record DiscoveryDocument(
         List<String> scopesSupported,
         List<String> dpopSigningAlgValuesSupported,
         List<String> claimsSupported,
-        boolean tlsClientCertificateBoundAccessTokens) {
+        boolean tlsClientCertificateBoundAccessTokens,
+        String revocationEndpoint,
+        List<String> revocationEndpointAuthMethodsSupported,
+        List<String> revocationEndpointAuthSigningAlgValuesSupported,
+        String introspectionEndpoint,
+        List<String> introspectionEndpointAuthMethodsSupported,
+        List<String> introspectionEndpointAuthSigningAlgValuesSupported,
+        boolean authorizationResponseIssParameterSupported) {
 
     public DiscoveryDocument {
         if (issuer == null || issuer.isBlank()) {
@@ -62,6 +81,11 @@ public record DiscoveryDocument(
         scopesSupported = List.copyOf(scopesSupported);
         dpopSigningAlgValuesSupported = List.copyOf(dpopSigningAlgValuesSupported);
         claimsSupported = List.copyOf(claimsSupported);
+        revocationEndpointAuthMethodsSupported = List.copyOf(revocationEndpointAuthMethodsSupported);
+        revocationEndpointAuthSigningAlgValuesSupported = List.copyOf(revocationEndpointAuthSigningAlgValuesSupported);
+        introspectionEndpointAuthMethodsSupported = List.copyOf(introspectionEndpointAuthMethodsSupported);
+        introspectionEndpointAuthSigningAlgValuesSupported =
+                List.copyOf(introspectionEndpointAuthSigningAlgValuesSupported);
     }
 
     /**
@@ -70,7 +94,9 @@ public record DiscoveryDocument(
      * ({@code /authorize}, {@code /token}, {@code /jwks}); advertising them is required by
      * OIDC Discovery. {@code /end_session} is advertised as {@code end_session_endpoint}
      * (OpenID Connect RP-Initiated Logout 1.0 §2.1), which a relying party needs to find to
-     * end the user's session here. The {@code *_supported} values are copied verbatim from {@code caps},
+     * end the user's session here. {@code /revoke} and {@code /introspect} are advertised as
+     * {@code revocation_endpoint} and {@code introspection_endpoint} (RFC 8414 §2), each with the
+     * client authentication methods it verifies. The {@code *_supported} values are copied verbatim from {@code caps},
      * so the document can advertise only what the server enforces.
      *
      * <p>No {@code userinfo_endpoint} is advertised. It is OPTIONAL metadata in OIDC
@@ -104,7 +130,14 @@ public record DiscoveryDocument(
                 caps.scopesSupported(),
                 caps.dpopSigningAlgValuesSupported(),
                 caps.claimsSupported(),
-                caps.tlsClientCertificateBoundAccessTokens());
+                caps.tlsClientCertificateBoundAccessTokens(),
+                base + "/revoke",
+                caps.revocationEndpointAuthMethodsSupported(),
+                caps.revocationEndpointAuthSigningAlgValuesSupported(),
+                base + "/introspect",
+                caps.introspectionEndpointAuthMethodsSupported(),
+                caps.introspectionEndpointAuthSigningAlgValuesSupported(),
+                caps.authorizationResponseIssParameterSupported());
     }
 
     private static String stripTrailingSlash(String issuer) {

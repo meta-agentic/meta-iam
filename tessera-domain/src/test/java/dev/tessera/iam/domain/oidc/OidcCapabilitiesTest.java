@@ -54,7 +54,7 @@ class OidcCapabilitiesTest {
         OidcCapabilities caps = OidcCapabilities.enforced();
 
         assertThat(caps.tokenEndpointAuthMethodsSupported())
-                .containsExactly("client_secret_basic", "client_secret_post");
+                .containsExactly("client_secret_basic", "client_secret_post", "none");
         assertThat(caps.tokenEndpointAuthSigningAlgValuesSupported()).isEmpty();
         assertThat(caps.subjectTypesSupported()).containsExactly("public");
         assertThat(caps.scopesSupported()).containsExactly("openid", "profile", "email");
@@ -74,10 +74,66 @@ class OidcCapabilitiesTest {
         OidcCapabilities caps = OidcCapabilities.enforced(true);
 
         assertThat(caps.tokenEndpointAuthMethodsSupported())
-                .containsExactly("client_secret_basic", "client_secret_post", "private_key_jwt");
+                .containsExactly("client_secret_basic", "client_secret_post", "private_key_jwt", "none")
+                .doesNotContain("tls_client_auth", "self_signed_tls_client_auth", "client_secret_jwt");
         assertThat(caps.tokenEndpointAuthSigningAlgValuesSupported())
                 .containsExactly("ES256", "PS256", "RS256")
                 .noneMatch(alg -> alg.startsWith("HS") || alg.equals("none"));
+    }
+
+    @Test
+    @DisplayName("client_secret_post is advertised at the token endpoint, with or without client_credentials")
+    void clientSecretPostIsAdvertised() {
+        assertThat(OidcCapabilities.enforced(false).tokenEndpointAuthMethodsSupported()).contains("client_secret_post");
+        assertThat(OidcCapabilities.enforced(true).tokenEndpointAuthMethodsSupported()).contains("client_secret_post");
+    }
+
+    @Test
+    @DisplayName("none is advertised exactly while public clients are served")
+    void noneFollowsPublicClients() {
+        assertThat(OidcCapabilities.tokenEndpointAuthMethods(false, true))
+                .containsExactly("client_secret_basic", "client_secret_post", "none");
+        assertThat(OidcCapabilities.tokenEndpointAuthMethods(false, false))
+                .containsExactly("client_secret_basic", "client_secret_post");
+        assertThat(OidcCapabilities.tokenEndpointAuthMethods(true, false))
+                .containsExactly("client_secret_basic", "client_secret_post", "private_key_jwt");
+        // The standard profile serves public clients, so its capability set lists none.
+        assertThat(OidcCapabilities.enforced(SecurityProfile.STANDARD, false, false)
+                .tokenEndpointAuthMethodsSupported()).contains("none");
+    }
+
+    @Test
+    @DisplayName("revocation and introspection list the methods they verify; only revocation takes none")
+    void revocationAndIntrospectionMethods() {
+        OidcCapabilities caps = OidcCapabilities.enforced(false);
+
+        assertThat(caps.revocationEndpointAuthMethodsSupported())
+                .containsExactly("client_secret_basic", "client_secret_post", "private_key_jwt", "none");
+        assertThat(OidcCapabilities.revocationEndpointAuthMethods(false))
+                .containsExactly("client_secret_basic", "client_secret_post", "private_key_jwt");
+        assertThat(caps.introspectionEndpointAuthMethodsSupported())
+                .containsExactly("client_secret_basic", "client_secret_post", "private_key_jwt")
+                .doesNotContain("none");
+        assertThat(caps.revocationEndpointAuthSigningAlgValuesSupported())
+                .isEqualTo(OidcCapabilities.CLIENT_ASSERTION_SIGNING_ALGS);
+        assertThat(caps.introspectionEndpointAuthSigningAlgValuesSupported())
+                .isEqualTo(OidcCapabilities.CLIENT_ASSERTION_SIGNING_ALGS);
+    }
+
+    @Test
+    @DisplayName("authorization responses carry iss, so RFC 9207 support is advertised")
+    void issParameterIsAdvertised() {
+        assertThat(OidcCapabilities.enforced().authorizationResponseIssParameterSupported()).isTrue();
+    }
+
+    @Test
+    @DisplayName("scopes_supported names only scopes whose claims the ID token can carry, or openid")
+    void scopesSupportedHaveTheirClaims() {
+        OidcCapabilities caps = OidcCapabilities.enforced();
+
+        assertThat(caps.scopesSupported()).containsExactly("openid", "profile", "email");
+        // profile releases name; email releases email and email_verified (OIDC Core §5.4).
+        assertThat(caps.claimsSupported()).contains("name", "email", "email_verified");
     }
 
     @Test

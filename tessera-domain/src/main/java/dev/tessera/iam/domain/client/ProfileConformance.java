@@ -42,6 +42,25 @@ public final class ProfileConformance {
     private static final Verdict MEETS = new Verdict.Meets();
 
     /**
+     * Whether a tenant on {@code profile} is served a public client at all, which is what discovery
+     * advertises as the {@code none} client authentication method. It agrees with {@link #check} for
+     * every public client: {@code standard} admits one; {@code fapi2} admits no client yet, and its
+     * row of D3 admits confidential clients only.
+     *
+     * @param profile the tenant's profile (never {@code null})
+     * @return {@code true} exactly where a public client can meet the profile
+     */
+    public static boolean admitsPublicClients(SecurityProfile profile) {
+        if (profile == null) {
+            throw new IllegalArgumentException("profile must not be null");
+        }
+        return switch (profile) {
+            case STANDARD -> true;
+            case FAPI2 -> false;
+        };
+    }
+
+    /**
      * Decides whether {@code client} meets {@code profile} for {@code use}.
      *
      * @param profile the tenant's profile (never {@code null})
