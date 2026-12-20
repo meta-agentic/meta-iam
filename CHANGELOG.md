@@ -109,6 +109,19 @@ Accumulating toward the first release, `26.1.0 "Andromeda"`.
   introspection results rather than introspect every request.
 
 ### Changed
+- **Discovery states every authentication method it verifies and every endpoint it serves.**
+  `token_endpoint_auth_methods_supported` lists `none` while public clients are served (the
+  `standard` profile); `revocation_endpoint` and `introspection_endpoint` are published with the
+  methods each verifies and their assertion algorithms (RFC 8414 §2, whose default for an omitted
+  revocation list is `client_secret_basic` alone), and `authorization_response_iss_parameter_supported`
+  is `true`, since every authorization response already carries `iss` (RFC 9207).
+- **`POST /authorize` with a form-encoded body**, answered exactly as the `GET` request is (OpenID
+  Connect Core 1.0 §3.1.2.1), sign-in and consent hand-off included. A `POST` reads its parameters
+  from the body only; the deny-by-default CORS policy and the framing headers are unchanged, so a
+  browser posts from the issuer's own origin or a listed one. Its rate limit is the per-IP backstop.
+- **The default issuer names the default listener.** With `TESSERA_OIDC_ISSUER` unset the issuer
+  is `http://localhost:` followed by `quarkus.http.port` (8090), where it was `http://localhost:8080`
+  while the server listened on 8090.
 - **Introspection answers per audience (ADR-IAM-009 D3).** An access token is active only to a
   caller whose `oauth_client.resource_identifier` is in its `aud`, or to the client it was issued
   to, and only if its `iss` is the realm's; a refresh token is active only to its own client, so a
