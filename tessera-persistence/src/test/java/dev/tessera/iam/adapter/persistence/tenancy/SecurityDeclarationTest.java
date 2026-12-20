@@ -40,6 +40,22 @@ class SecurityDeclarationTest {
     }
 
     @Test
+    @DisplayName("a tenant entry may state its scope catalogue, or null to declare none")
+    void tenantScopeCatalogue() {
+        SecurityDeclaration declaration = parse("{\"revision\": 3, \"tenants\": [{\"tenant\": \"" + TENANT
+                + "\", \"profile\": \"standard\", \"scopes\": [\"openid\", \"orders.read\", \"openid\"]}]}");
+        assertThat(declaration.tenants().get(0).scopes())
+                .isEqualTo(SecurityDeclaration.Stated.of(java.util.List.of("openid", "orders.read")));
+
+        SecurityDeclaration cleared = parse("{\"revision\": 3, \"tenants\": [{\"tenant\": \"" + TENANT
+                + "\", \"profile\": \"standard\", \"scopes\": null}]}");
+        assertThat(cleared.tenants().get(0).scopes()).isEqualTo(SecurityDeclaration.Stated.of(null));
+        assertThat(cleared.digest()).isNotEqualTo(declaration.digest());
+        assertThat(parse("{\"revision\": 3, \"tenants\": [{\"tenant\": \"" + TENANT
+                + "\", \"profile\": \"standard\"}]}").digest()).isNotEqualTo(cleared.digest());
+    }
+
+    @Test
     @DisplayName("a client entry states only the columns it names, the others stay absent")
     void clientStatesOnlyWhatItNames() {
         SecurityDeclaration declaration = parse("{\"revision\": 1, \"clients\": [{\"tenant\": \"" + TENANT
@@ -92,6 +108,10 @@ class SecurityDeclarationTest {
         String client = "\"tenant\": \"" + TENANT + "\", \"client_id\": \"web\"";
         return Stream.of(
                 Arguments.of("not json", "{"),
+                Arguments.of("a tenant's scopes that are not an array", "{\"revision\": 1, \"tenants\": [{\"tenant\": \""
+                        + TENANT + "\", \"profile\": \"standard\", \"scopes\": \"openid\"}]}"),
+                Arguments.of("a tenant's scope that is not a string", "{\"revision\": 1, \"tenants\": [{\"tenant\": \""
+                        + TENANT + "\", \"profile\": \"standard\", \"scopes\": [\"openid\", 7]}]}"),
                 Arguments.of("not an object", "[]"),
                 Arguments.of("no revision", "{}"),
                 Arguments.of("a fractional revision", "{\"revision\": 1.5}"),

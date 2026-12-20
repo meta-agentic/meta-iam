@@ -9,6 +9,7 @@ import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclaration.TenantEnt
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.ResourceIndicators;
 import dev.tessera.iam.domain.client.SenderConstraint;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -41,6 +42,13 @@ import java.util.UUID;
  * is a warning and writes nothing, so a declaration can name a client that first boot creates later.
  * A declared client that exists is updated only in the columns above: a registration value stated
  * for it must equal the stored one, or startup fails, because the declaration never replaces a client.
+ *
+ * <p>A tenant entry may declare the realm's scope catalogue (ADR-IAM-010, "A realm's scope
+ * catalogue"): RFC 6749 §3.3 scope tokens, {@code openid} among them. A client scope must lie within
+ * its realm's catalogue, as RFC 7591 §3.2.2 refuses client metadata the server does not accept: a
+ * created client's scopes outside it fail startup, and so does a catalogue that would leave out a
+ * scope a client of the realm already holds, in {@code allowed_scopes} or {@code user_scopes}, so a
+ * client's scope is never orphaned silently.
  */
 final class SecurityDeclarationPlanner {
 
@@ -67,7 +75,17 @@ final class SecurityDeclarationPlanner {
 
         Optional<SecurityProfile> profile(UUID tenant);
 
+        /** The tenant's stored scope catalogue; {@link ScopeCatalogue#NOT_DECLARED} for none or no tenant. */
+        ScopeCatalogue catalogue(UUID tenant);
+
+        /** Every scope a client of the tenant holds, in any baseline, for the user or for itself. */
+        List<HeldScope> heldScopes(UUID tenant);
+
         Optional<StoredClient> client(UUID tenant, UUID baseline, String clientId);
+    }
+
+    /** A scope a stored client holds: in {@code allowed_scopes} or in {@code user_scopes}. */
+    record HeldScope(UUID baseline, String clientId, String scope) {
     }
 
     /** @param revision the highest revision applied (0 before any); @param digest its content digest, or {@code null} */
@@ -101,8 +119,16 @@ final class SecurityDeclarationPlanner {
             String assertionIssuer, String assertionSubject, String jwks) {
     }
 
-    /** A tenant row to insert (when {@code insert}) or whose profile to update. */
-    record TenantChange(UUID tenant, SecurityProfile profile, boolean insert) {
+    /**
+     * A tenant row to insert (when {@code insert}) or whose profile to update, and its scope catalogue
+     * to write when {@linkplain Stated#stated() stated}.
+     */
+    record TenantChange(UUID tenant, SecurityProfile profile, boolean insert, Stated<ScopeCatalogue> scopes) {
+
+        /** A change of the profile alone. */
+        TenantChange(UUID tenant, SecurityProfile profile, boolean insert) {
+            this(tenant, profile, insert, Stated.absent());
+        }
     }
 
     /** The columns to write on one client: only those {@linkplain Stated#stated() stated}. */
@@ -168,8 +194,9 @@ final class SecurityDeclarationPlanner {
         }
         List<Event> events = new ArrayList<>();
         Map<UUID, SecurityProfile> after = new HashMap<>();
+        Map<UUID, ScopeCatalogue> catalogues = new HashMap<>();
         List<TenantChange> tenants = declaration.tenants().stream()
-                .map(entry -> tenantChange(entry, policy, store, events, after))
+                .map(entry -> tenantChange(entry, policy, store, events, after, catalogues))
                 .flatMap(Optional::stream)
                 .toList();
         List<ClientChange> clients = new ArrayList<>();
@@ -184,15 +211,15 @@ final class SecurityDeclarationPlanner {
                 events.add(new Event(true, "security declaration: no " + entry.describe()
                         + " and no registration to create it; nothing set"));
             } else {
-                creations.add(creation(entry, policy, store, events, after));
+                creations.add(creation(entry, policy, store, events, after, catalogues));
             }
         }
         return new Plan(OptionalLong.of(declaration.revision()), digest, tenants, List.copyOf(clients),
                 List.copyOf(creations), List.copyOf(events));
     }
 
-    private static Optional<TenantChange> tenantChange(
-            TenantEntry entry, Policy policy, Store store, List<Event> events, Map<UUID, SecurityProfile> after) {
+    private static Optional<TenantChange> tenantChange(TenantEntry entry, Policy policy, Store store,
+            List<Event> events, Map<UUID, SecurityProfile> after, Map<UUID, ScopeCatalogue> catalogues) {
         SecurityProfile declared = entry.profile();
         if (!declared.isAvailable()) {
             throw refused("tenant " + entry.tenant() + ": profile " + declared.wireName()
@@ -203,19 +230,70 @@ final class SecurityDeclarationPlanner {
                     + " is below iam.security.minimum-profile=" + policy.minimum().wireName());
         }
         after.put(entry.tenant(), declared);
+        Stated<ScopeCatalogue> scopes = catalogueChange(entry, store, events, catalogues);
         Optional<SecurityProfile> stored = store.profile(entry.tenant());
         if (stored.isEmpty()) {
             events.add(new Event(false, "security declaration: tenant " + entry.tenant()
                     + " registered at the " + declared.wireName() + " profile"));
-            return Optional.of(new TenantChange(entry.tenant(), declared, true));
+            return Optional.of(new TenantChange(entry.tenant(), declared, true, scopes));
         }
-        if (stored.get() == declared) {
+        if (stored.get() == declared && !scopes.stated()) {
             return Optional.empty();
         }
-        events.add(new Event(declared.isBelow(stored.get()), "security declaration: tenant " + entry.tenant()
-                + " profile " + (declared.isBelow(stored.get()) ? "lowered " : "raised ")
-                + stored.get().wireName() + " -> " + declared.wireName()));
-        return Optional.of(new TenantChange(entry.tenant(), declared, false));
+        if (stored.get() != declared) {
+            events.add(new Event(declared.isBelow(stored.get()), "security declaration: tenant " + entry.tenant()
+                    + " profile " + (declared.isBelow(stored.get()) ? "lowered " : "raised ")
+                    + stored.get().wireName() + " -> " + declared.wireName()));
+        }
+        return Optional.of(new TenantChange(entry.tenant(), declared, false, scopes));
+    }
+
+    /**
+     * The tenant's catalogue to write, when the entry states one that differs from the stored one as a
+     * set. A declared catalogue must be valid (RFC 6749 §3.3 scope tokens, {@code openid} among them,
+     * OpenID Connect Discovery 1.0 §3) and must hold every scope a client of the realm holds.
+     */
+    private static Stated<ScopeCatalogue> catalogueChange(TenantEntry entry, Store store, List<Event> events,
+            Map<UUID, ScopeCatalogue> catalogues) {
+        if (!entry.scopes().stated()) {
+            return Stated.absent();
+        }
+        String who = "tenant " + entry.tenant();
+        ScopeCatalogue declared;
+        if (entry.scopes().value() == null) {
+            declared = ScopeCatalogue.NOT_DECLARED;
+        } else {
+            try {
+                declared = ScopeCatalogue.declared(entry.scopes().value());
+            } catch (IllegalArgumentException e) {
+                throw refused(who + ": scopes is refused: " + e.getMessage());
+            }
+        }
+        catalogues.put(entry.tenant(), declared);
+        ScopeCatalogue stored = store.catalogue(entry.tenant());
+        if (sameCatalogue(declared, stored)) {
+            return Stated.absent();
+        }
+        for (HeldScope held : store.heldScopes(entry.tenant())) {
+            if (!declared.permits(held.scope())) {
+                throw refused(who + ": scopes leaves out " + held.scope() + ", which client " + held.clientId()
+                        + " (baseline " + held.baseline() + ") holds; a catalogue never orphans a client's scope");
+            }
+        }
+        events.add(new Event(!declared.isDeclared(), "security declaration: " + who + " scope catalogue "
+                + (declared.isDeclared()
+                        ? "set to " + String.join(" ", declared.published())
+                        : "cleared: it publishes the server-wide default, and only client registration bounds "
+                                + "its requests")));
+        return Stated.of(declared);
+    }
+
+    /** Both undeclared, or both declared with the same values in any order. */
+    private static boolean sameCatalogue(ScopeCatalogue a, ScopeCatalogue b) {
+        if (a.isDeclared() != b.isDeclared()) {
+            return false;
+        }
+        return !a.isDeclared() || Set.copyOf(a.published()).equals(Set.copyOf(b.published()));
     }
 
     private static Optional<ClientChange> clientChange(ClientEntry entry, StoredClient stored, Policy policy,
@@ -245,7 +323,7 @@ final class SecurityDeclarationPlanner {
      * with the refusals of an update.
      */
     private static ClientCreation creation(ClientEntry entry, Policy policy, Store store, List<Event> events,
-            Map<UUID, SecurityProfile> after) {
+            Map<UUID, SecurityProfile> after, Map<UUID, ScopeCatalogue> catalogues) {
         String who = entry.describe();
         Registration declared = entry.registration();
         SecurityProfile profile = Optional.ofNullable(after.get(entry.tenant()))
@@ -285,6 +363,13 @@ final class SecurityDeclarationPlanner {
             }
         }
         checkMode(who, mode, false, method, profile, policy);
+        ScopeCatalogue catalogue = catalogues.containsKey(entry.tenant())
+                ? catalogues.get(entry.tenant()) : store.catalogue(entry.tenant());
+        for (String scope : valueOr(declared.scopes(), List.<String>of())) {
+            if (!catalogue.permits(scope)) {
+                throw refused(who + ": scopes holds " + scope + ", which its realm's scope catalogue does not");
+            }
+        }
         if (mode == SenderConstraint.NONE) {
             events.add(new Event(true, "security declaration: " + who + " is declared none: its tokens are unbound"));
         }
@@ -331,7 +416,7 @@ final class SecurityDeclarationPlanner {
         }
         if (declared.scopes().stated()) {
             declared.scopes().value().forEach(scope -> {
-                if (!isScopeToken(scope)) {
+                if (!ScopeCatalogue.isScopeToken(scope)) {
                     throw refused(who + ": scopes holds a value that is not a scope token (RFC 6749 §3.3)");
                 }
             });
@@ -382,12 +467,6 @@ final class SecurityDeclarationPlanner {
                 }
             });
         });
-    }
-
-    /** RFC 6749 §3.3: {@code scope-token = 1*( %x21 / %x23-5B / %x5D-7E )}, as the client registry requires. */
-    private static boolean isScopeToken(String scope) {
-        return scope != null && !scope.isEmpty()
-                && scope.chars().allMatch(c -> c == 0x21 || (c >= 0x23 && c <= 0x5B) || (c >= 0x5D && c <= 0x7E));
     }
 
     /**

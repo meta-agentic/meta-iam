@@ -1,6 +1,7 @@
 package dev.tessera.iam.adapter.persistence.tenancy;
 
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Applied;
+import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.HeldScope;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.ClientChange;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.ClientCreation;
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.Plan;
@@ -11,6 +12,7 @@ import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.St
 import dev.tessera.iam.adapter.persistence.tenancy.SecurityDeclarationPlanner.TenantChange;
 import dev.tessera.iam.domain.client.ClientAuthMethod;
 import dev.tessera.iam.domain.client.SenderConstraint;
+import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
 import dev.tessera.iam.domain.tenancy.SecurityProfile;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -27,7 +29,7 @@ import org.jboss.logging.Logger;
 /**
  * Applies an operator's {@link SecurityDeclaration} on the administrative connection (ADR-IAM-009
  * D5): it plans against what is stored, then writes only the planned changes and the revision, and
- * logs each event. It is the only writer of a tenant's profile and of a client's
+ * logs each event. It is the only writer of a tenant's profile and scope catalogue (V22) and of a client's
  * {@code sender_constraint}, {@code user_audiences}, {@code resource_identifier} and
  * {@code grants_valid_after}, and it creates the declared clients that do not exist (ADR-IAM-009 D5,
  * "Creating a client"); the history of those columns, a creation included, is written by trigger
@@ -80,19 +82,31 @@ final class SecurityDeclarationWriter {
     }
 
     private static void writeTenant(Connection connection, TenantChange change) throws SQLException {
+        boolean scopes = change.scopes().stated();
         String sql = change.insert()
-                ? "INSERT INTO tenant (tenant_id, profile) VALUES (?, ?)"
-                : "UPDATE tenant SET profile = ?, updated_at = now() WHERE tenant_id = ?";
+                ? "INSERT INTO tenant (tenant_id, profile, scopes) VALUES (?, ?, ?)"
+                : "UPDATE tenant SET profile = ?" + (scopes ? ", scopes = ?" : "")
+                        + ", updated_at = now() WHERE tenant_id = ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            int index = 1;
             if (change.insert()) {
-                statement.setObject(1, change.tenant());
-                statement.setString(2, change.profile().wireName());
+                statement.setObject(index++, change.tenant());
+                statement.setString(index++, change.profile().wireName());
+                statement.setString(index, scopes ? stored(change.scopes().value()) : null);
             } else {
-                statement.setString(1, change.profile().wireName());
-                statement.setObject(2, change.tenant());
+                statement.setString(index++, change.profile().wireName());
+                if (scopes) {
+                    statement.setString(index++, stored(change.scopes().value()));
+                }
+                statement.setObject(index, change.tenant());
             }
             statement.executeUpdate();
         }
+    }
+
+    /** A catalogue as the registry stores it (V22): its values space-separated, {@code NULL} for none. */
+    private static String stored(ScopeCatalogue catalogue) {
+        return catalogue.isDeclared() ? String.join(" ", catalogue.published()) : null;
     }
 
     private static void writeClient(Connection connection, ClientChange change) throws SQLException {
@@ -211,6 +225,41 @@ final class SecurityDeclarationWriter {
         public Optional<SecurityProfile> profile(UUID tenant) {
             return query("SELECT profile FROM tenant WHERE tenant_id = ?", List.of(tenant),
                     row -> SecurityProfile.fromWireName(row.getString(1)));
+        }
+
+        @Override
+        public ScopeCatalogue catalogue(UUID tenant) {
+            return query("SELECT scopes FROM tenant WHERE tenant_id = ?", List.of(tenant),
+                    row -> ScopeCatalogue.fromStored(row.getString(1)))
+                    .orElse(ScopeCatalogue.NOT_DECLARED);
+        }
+
+        /** Locks the tenant's clients, so none changes its scopes while the catalogue is checked against them. */
+        @Override
+        public List<HeldScope> heldScopes(UUID tenant) {
+            try {
+                bind(connection, tenant);
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "SELECT baseline_id, client_key, allowed_scopes, user_scopes FROM oauth_client"
+                                + " WHERE tenant_id = ? ORDER BY baseline_id, client_key FOR UPDATE")) {
+                    statement.setObject(1, tenant);
+                    List<HeldScope> held = new ArrayList<>();
+                    try (ResultSet row = statement.executeQuery()) {
+                        while (row.next()) {
+                            UUID baseline = row.getObject(1, UUID.class);
+                            String clientId = row.getString(2);
+                            for (int column = 3; column <= 4; column++) {
+                                for (String scope : split(row.getString(column), "\\s+")) {
+                                    held.add(new HeldScope(baseline, clientId, scope));
+                                }
+                            }
+                        }
+                    }
+                    return held;
+                }
+            } catch (SQLException e) {
+                throw new IllegalStateException("security declaration: reading the stored state failed", e);
+            }
         }
 
         @Override
