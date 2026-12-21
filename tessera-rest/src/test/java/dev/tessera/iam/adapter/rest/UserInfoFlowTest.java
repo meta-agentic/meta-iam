@@ -169,4 +169,12 @@ class UserInfoFlowTest extends UserInfoSupport {
                 .then().statusCode(400)
                 .header("WWW-Authenticate", Matchers.startsWith("Bearer error=\"invalid_request\""));
     }
+
+    @Test
+    @DisplayName("discovery advertises userinfo_endpoint at the issuer")
+    void discovery_advertisesTheEndpoint() {
+        inRealm().when().get("/.well-known/openid-configuration")
+                .then().statusCode(200)
+                .body("userinfo_endpoint", Matchers.equalTo(USERINFO));
+    }
 }

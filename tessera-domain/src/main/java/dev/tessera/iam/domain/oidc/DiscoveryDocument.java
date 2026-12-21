@@ -15,6 +15,7 @@ import java.util.List;
  * @param issuer                          the exact configured issuer identifier
  * @param authorizationEndpoint           the authorization endpoint URL
  * @param tokenEndpoint                   the token endpoint URL
+ * @param userinfoEndpoint                the UserInfo endpoint URL (OpenID Connect Core 1.0 §5.3)
  * @param jwksUri                         the JWK Set endpoint URL
  * @param endSessionEndpoint              the RP-initiated logout endpoint URL
  * @param responseTypesSupported          offered OAuth2 response types
@@ -46,6 +47,7 @@ public record DiscoveryDocument(
         String issuer,
         String authorizationEndpoint,
         String tokenEndpoint,
+        String userinfoEndpoint,
         String jwksUri,
         String endSessionEndpoint,
         List<String> responseTypesSupported,
@@ -99,11 +101,9 @@ public record DiscoveryDocument(
      * client authentication methods it verifies. The {@code *_supported} values are copied verbatim from {@code caps},
      * so the document can advertise only what the server enforces.
      *
-     * <p>No {@code userinfo_endpoint} is advertised. It is OPTIONAL metadata in OIDC
-     * Discovery 1.0 §3, and this server serves no UserInfo resource — advertising a URL
-     * that answers 404 would break the "discovery never lies" invariant this record
-     * exists to hold. When a UserInfo resource is implemented, the member is added back
-     * alongside it and never before.
+     * <p>{@code /userinfo} is advertised as {@code userinfo_endpoint}, RECOMMENDED metadata in OpenID
+     * Connect Discovery 1.0 §3, because the server serves it: the member was added with the endpoint
+     * and never before, as the "discovery never lies" invariant this record exists to hold requires.
      *
      * @param issuer the exact configured issuer identifier (must not be blank)
      * @param caps   the enforced capability set
@@ -118,6 +118,7 @@ public record DiscoveryDocument(
                 issuer,
                 base + "/authorize",
                 base + "/token",
+                base + "/userinfo",
                 base + "/jwks",
                 base + "/end_session",
                 caps.responseTypesSupported(),
