@@ -6,7 +6,10 @@ import java.time.Instant;
 /**
  * Outbound port that validates a DPoP proof JWT (RFC 9449) presented at the token endpoint
  * by a public client, and — on success — yields the JWK SHA-256 thumbprint ({@code jkt},
- * RFC 7638) that sender-constrains the issued access token ({@code cnf.jkt}).
+ * RFC 7638) that sender-constrains the issued access token ({@code cnf.jkt}). At a protected
+ * resource (the UserInfo endpoint) the same check runs with the presented access token, whose
+ * hash the proof must carry in {@code ath}, and the thumbprint is compared with the token's
+ * {@code cnf.jkt}.
  *
  * <p>The proof is a compact JWS the client signs with the private key whose public half it
  * embeds in the proof header ({@code jwk}). Verifying it is CPU-bound asymmetric crypto over
@@ -44,8 +47,17 @@ public interface DpopProofValidatorPort {
      * @param htu      the HTTP URI the proof must be bound to — the token endpoint URL,
      *                 without query or fragment (never blank)
      * @param now      the current instant, for the {@code iat} freshness check (never {@code null})
+     * @param accessToken the access token presented with the proof at a protected resource, whose
+     *                 hash the proof's {@code ath} claim must carry (RFC 9449 §4.2, §7.1); {@code null}
+     *                 at the token endpoint, where no access token is presented and {@code ath} is
+     *                 not checked
      */
-    record Request(String proofJwt, String htm, String htu, Instant now) {
+    record Request(String proofJwt, String htm, String htu, Instant now, String accessToken) {
+
+        /** A proof at the token endpoint: no access token, so no {@code ath}. */
+        public Request(String proofJwt, String htm, String htu, Instant now) {
+            this(proofJwt, htm, htu, now, null);
+        }
 
         public Request {
             if (proofJwt == null || proofJwt.isBlank()) {
@@ -59,6 +71,9 @@ public interface DpopProofValidatorPort {
             }
             if (now == null) {
                 throw new IllegalArgumentException("DPoP Request now must not be null");
+            }
+            if (accessToken != null && accessToken.isBlank()) {
+                throw new IllegalArgumentException("DPoP Request accessToken, when present, must not be blank");
             }
         }
     }

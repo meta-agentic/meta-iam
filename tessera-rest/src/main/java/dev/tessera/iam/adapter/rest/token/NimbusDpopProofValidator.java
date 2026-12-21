@@ -14,8 +14,12 @@ import io.smallrye.mutiny.Uni;
 import io.vertx.mutiny.core.Vertx;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Date;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -112,6 +116,12 @@ public class NimbusDpopProofValidator implements DpopProofValidatorPort {
             return invalid("htu");
         }
 
+        // At a protected resource the proof must also carry the hash of the access token it is
+        // presented with (RFC 9449 §4.2, §7.1), so a proof cannot be replayed with another token.
+        if (request.accessToken() != null && !athMatches(claims.getClaim("ath"), request.accessToken())) {
+            return invalid("ath");
+        }
+
         Instant now = request.now();
         Date iat = claims.getIssueTime();
         if (iat == null || !withinWindow(iat.toInstant(), now)) {
@@ -147,6 +157,24 @@ public class NimbusDpopProofValidator implements DpopProofValidatorPort {
 
     private void pruneExpired(Instant now) {
         seenJti.values().removeIf(expiry -> expiry.isBefore(now));
+    }
+
+    /**
+     * Whether {@code ath} is the base64url SHA-256 of the access token's ASCII bytes (RFC 9449 §4.2),
+     * compared in constant time.
+     */
+    static boolean athMatches(Object ath, String accessToken) {
+        if (!(ath instanceof String presented)) {
+            return false;
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(accessToken.getBytes(StandardCharsets.US_ASCII));
+            String expected = Base64.getUrlEncoder().withoutPadding().encodeToString(digest);
+            return MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),
+                    presented.getBytes(StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException noSha256) {
+            return false;
+        }
     }
 
     private static Result invalid(String reason) {
