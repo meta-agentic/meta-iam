@@ -108,6 +108,25 @@ Accumulating toward the first release, `26.1.0 "Andromeda"`.
   authenticates by assertion spends one `jti` per introspection call and should cache
   introspection results rather than introspect every request.
 
+- **The UserInfo endpoint (OpenID Connect Core 1.0 §5.3), `GET` and `POST /userinfo`.** It
+  answers `sub` and, under the granted `email` and `profile` scopes, `email`, `email_verified` and
+  `name`, as JSON with `Cache-Control: no-store`. It is a protected resource with its own audience,
+  `<issuer>/userinfo` (ADR-IAM-009 D3 consequence 5): a client that calls it registers that value
+  in `oauth_client.user_audiences` and obtains a token naming it. The token is read from
+  `Authorization: Bearer` (RFC 6750 §2.1), from the `access_token` parameter of a form `POST`
+  (§2.2), or from `Authorization: DPoP` with a `DPoP` proof for the request that carries the
+  token's hash in `ath` (RFC 9449 §7.1); a token in the query string, or in two places, is
+  `400 invalid_request`. A DPoP-bound token is accepted only with its proof and a
+  certificate-bound one only over its certificate. A token that is not valid, expired, for another
+  resource or realm, of a client removed or whose grants were revoked since, or of a suspended
+  tenant is `401 invalid_token`, a bad proof `401 invalid_dpop_proof`, and a token that was not
+  issued for a person with `openid` (a `client_credentials` token) `403 insufficient_scope`, each
+  in `WWW-Authenticate`; a request with no token is `401` with a challenge and no error code. The
+  claims released are those of the granted scopes still within installation ∩ realm ∩ client at
+  the time of the call, through the filter the ID token uses, so a scope narrowed away after the
+  token was issued releases nothing. Discovery now advertises `userinfo_endpoint`, and the
+  endpoint is rate limited per address like `/introspect` and `/revoke`.
+
 ### Changed
 - **Discovery states every authentication method it verifies and every endpoint it serves.**
   `token_endpoint_auth_methods_supported` lists `none` while public clients are served (the

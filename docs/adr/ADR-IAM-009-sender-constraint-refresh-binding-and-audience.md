@@ -17,6 +17,7 @@
 | 2026-11-15 | Open item 5 added: before the cut-over of D4 ships, a back-end-for-frontend relying party on the code flow is proven to send DPoP proofs against tessera. |
 | 2026-12-20 | D5 "Creating a client" built, with the refinements recorded in D5, "Creating a client: built (2026-12-20)". |
 | 2026-12-20 | D5 amended: a tenant entry may declare the realm's scope catalogue (ADR-IAM-010 D2, "A realm's scope catalogue"), which must lie within the installation's scope set, and a declared client scope is checked against installation ∩ realm instead of only as a scope token; the history trigger also records a realm's catalogue and every registration column a creation writes. See D5, "The realm's scope catalogue (amended 2026-12-20)". |
+| 2026-12-21 | D3 consequence 5 built: the UserInfo endpoint is a resource whose audience is its own URL, `<issuer>/userinfo`. A client that calls it registers that value in `user_audiences`, and a token naming any other resource is `invalid_token` there. Unlike introspection, the endpoint checks the binding itself: a DPoP-bound token only with a proof for that request carrying the token's hash in `ath` (RFC 9449 §7.1), a certificate-bound one only over its certificate (RFC 8705 §3). An access token issued before its client's `grants_valid_after` (D5) is refused there, as a family created before it is refused at refresh. |
 
 ---
 
