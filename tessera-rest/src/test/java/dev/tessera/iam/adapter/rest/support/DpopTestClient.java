@@ -10,6 +10,8 @@ import com.nimbusds.jose.jwk.gen.ECKeyGenerator;
 import com.nimbusds.jose.util.Base64URL;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.Date;
 import java.util.UUID;
@@ -54,6 +56,44 @@ public final class DpopTestClient {
                     .build();
             SignedJWT jwt = new SignedJWT(header, boundClaims(htm, htu, iat, jti));
             jwt.sign(new ECDSASigner(key));
+            return jwt.serialize();
+        } catch (Exception e) {
+            throw new IllegalStateException("failed to mint DPoP proof", e);
+        }
+    }
+
+    /**
+     * A fresh proof for a request to a protected resource (RFC 9449 §7.1): bound to {@code htm} and
+     * {@code htu}, and to {@code accessToken} by its {@code ath} claim, the base64url SHA-256 of the
+     * token's ASCII bytes (§4.2). A {@code null} {@code accessToken} leaves {@code ath} out.
+     */
+    public String resourceProof(String htm, String htu, String accessToken) {
+        return resourceProof(key, htm, htu, accessToken);
+    }
+
+    /** As {@link #resourceProof(String, String, String)}, but by a fresh key this client's tokens are not bound to. */
+    public static String resourceProofByAnotherKey(String htm, String htu, String accessToken) {
+        try {
+            return resourceProof(new ECKeyGenerator(Curve.P_256).generate(), htm, htu, accessToken);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String resourceProof(ECKey signer, String htm, String htu, String accessToken) {
+        try {
+            JWSHeader header = new JWSHeader.Builder(JWSAlgorithm.ES256)
+                    .type(new JOSEObjectType("dpop+jwt"))
+                    .jwk(signer.toPublicJWK())
+                    .build();
+            JWTClaimsSet.Builder claims = new JWTClaimsSet.Builder(
+                    boundClaims(htm, htu, Instant.now(), UUID.randomUUID().toString()));
+            if (accessToken != null) {
+                byte[] hash = MessageDigest.getInstance("SHA-256").digest(accessToken.getBytes(StandardCharsets.US_ASCII));
+                claims.claim("ath", Base64URL.encode(hash).toString());
+            }
+            SignedJWT jwt = new SignedJWT(header, claims.build());
+            jwt.sign(new ECDSASigner(signer));
             return jwt.serialize();
         } catch (Exception e) {
             throw new IllegalStateException("failed to mint DPoP proof", e);

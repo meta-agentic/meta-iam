@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 class NimbusDpopProofValidatorTest {
 
     private static final String HTU = "https://issuer.test.example/token";
+    private static final String RESOURCE = "https://issuer.test.example/userinfo";
     private static final Duration MAX_AGE = Duration.ofMinutes(1);
     private static final Duration SKEW = Duration.ofSeconds(5);
 
@@ -130,5 +131,26 @@ class NimbusDpopProofValidatorTest {
     @DisplayName("a malformed proof string is rejected, not thrown")
     void malformedRejected() {
         assertThat(validate("not-a-jwt", Instant.now())).isInstanceOf(Result.Invalid.class);
+    }
+
+    @Test
+    @DisplayName("at a resource, a proof whose ath is the access token's hash is accepted")
+    void athOfTheTokenAccepted() {
+        Result result = validator.validate(new Request(
+                client.resourceProof("GET", RESOURCE, "token-a"), "GET", RESOURCE, Instant.now(), "token-a"))
+                .await().indefinitely();
+        assertThat(result).isInstanceOf(Result.Valid.class);
+    }
+
+    @Test
+    @DisplayName("at a resource, a proof with no ath or the ath of another token is rejected")
+    void athMissingOrForAnotherTokenRejected() {
+        for (String proof : new String[] {
+                client.resourceProof("GET", RESOURCE, null), client.resourceProof("GET", RESOURCE, "token-b")}) {
+            Result result = validator.validate(new Request(proof, "GET", RESOURCE, Instant.now(), "token-a"))
+                    .await().indefinitely();
+            assertThat(result).isInstanceOf(Result.Invalid.class);
+            assertThat(((Result.Invalid) result).reason()).isEqualTo("ath");
+        }
     }
 }
