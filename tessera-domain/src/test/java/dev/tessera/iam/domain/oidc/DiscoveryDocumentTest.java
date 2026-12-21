@@ -27,16 +27,14 @@ class DiscoveryDocumentTest {
     }
 
     @Test
-    @DisplayName("no userinfo_endpoint is advertised while no UserInfo resource serves one")
-    void advertisesNoUserinfoEndpoint() {
-        // "Discovery never lies". userinfo_endpoint is OPTIONAL metadata in
-        // OIDC Discovery 1.0 §3; this server serves no UserInfo resource, so the document
-        // must have no such member at all. The record simply has no component for it, so
-        // this test is the standing statement of WHY, and the compiler is the guard: adding
-        // the member back without an endpoint to serve it would not compile past this.
-        assertThat(DiscoveryDocument.class.getRecordComponents())
-                .extracting(java.lang.reflect.RecordComponent::getName)
-                .doesNotContain("userinfoEndpoint");
+    @DisplayName("userinfo_endpoint is the issuer-relative /userinfo the server serves")
+    void advertisesTheUserinfoEndpoint() {
+        // "Discovery never lies": the member exists because the endpoint does. That it answers is
+        // the server's everyAdvertisedEndpointIsServed test.
+        DiscoveryDocument doc = DiscoveryDocument.forIssuer(ISSUER, OidcCapabilities.enforced());
+        assertThat(doc.userinfoEndpoint()).isEqualTo(ISSUER + "/userinfo");
+        assertThat(DiscoveryDocument.forIssuer(ISSUER + "/", OidcCapabilities.enforced()).userinfoEndpoint())
+                .isEqualTo(ISSUER + "/userinfo");
     }
 
     @Test

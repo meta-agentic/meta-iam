@@ -40,6 +40,7 @@ class DiscoveryEndpointTest {
                 .body("issuer", equalTo(CONFIGURED_ISSUER))
                 .body("jwks_uri", equalTo(CONFIGURED_ISSUER + "/jwks"))
                 .body("token_endpoint", equalTo(CONFIGURED_ISSUER + "/token"))
+                .body("userinfo_endpoint", equalTo(CONFIGURED_ISSUER + "/userinfo"))
                 .body("end_session_endpoint", equalTo(CONFIGURED_ISSUER + "/end_session"))
                 .body("authorization_endpoint", equalTo(CONFIGURED_ISSUER + "/authorize"));
     }
@@ -49,7 +50,8 @@ class DiscoveryEndpointTest {
     void everyAdvertisedEndpointIsServed() {
         // The invariant, stated as a test rather than as prose: whatever
         // the document advertises under a *_endpoint / *_uri member, the server answers.
-        // It fails against main, where userinfo_endpoint is advertised and 404s.
+        // It once failed when userinfo_endpoint was advertised before it was served; it is
+        // served now, and its GET with no token answers 401, so it is probed like the rest.
         //
         // The advertised URLs are issuer-absolute (https://issuer.test.example/...), while
         // the test server is on localhost, so only the PATH is probed.
