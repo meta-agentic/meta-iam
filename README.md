@@ -173,6 +173,12 @@ The domain already models these concepts; the adapters will follow in later wave
 
 ## Using Tessera
 
+The [concepts guide](docs/concepts/README.md) explains, for integrators and operators, the ideas
+the settings below refer to: sender-constrained tokens, refresh binding, audiences and resource
+indicators, introspection, the UserInfo endpoint, scopes, the security floor and tenant profiles,
+realms and the issuer URL, the operator's security declaration, discovery, the authorization
+endpoint, and delegated clients. Each page says what is built and what is only decided.
+
 ### As a running server
 
 Tessera is a standard Quarkus application. The fastest path:
