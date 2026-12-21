@@ -63,7 +63,7 @@ class CorsAllowedOriginTest {
 
     @ParameterizedTest(name = "{0}")
     @ValueSource(strings = {
-        "/token", "/introspect", "/revoke", "/.well-known/openid-configuration", "/jwks",
+        "/token", "/introspect", "/revoke", "/userinfo", "/.well-known/openid-configuration", "/jwks",
         "/.well-known/jwks.json"
     })
     @DisplayName("a listed-origin preflight to a cross-origin endpoint keeps the configured policy")

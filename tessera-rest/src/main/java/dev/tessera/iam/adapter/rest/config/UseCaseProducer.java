@@ -21,6 +21,7 @@ import dev.tessera.iam.application.SessionService;
 import dev.tessera.iam.application.SignInService;
 import dev.tessera.iam.application.TenantAdmission;
 import dev.tessera.iam.application.TokenService;
+import dev.tessera.iam.application.UserInfoService;
 import dev.tessera.iam.application.port.in.AuthorizeUseCase;
 import dev.tessera.iam.application.port.in.ClientCredentialsUseCase;
 import dev.tessera.iam.application.port.in.ConsentUseCase;
@@ -32,6 +33,7 @@ import dev.tessera.iam.application.port.in.RevokeUseCase;
 import dev.tessera.iam.application.port.in.SessionUseCase;
 import dev.tessera.iam.application.port.in.SignInUseCase;
 import dev.tessera.iam.application.port.in.TokenUseCase;
+import dev.tessera.iam.application.port.in.UserInfoUseCase;
 import dev.tessera.iam.application.port.out.AccessTokenIntrospectorPort;
 import dev.tessera.iam.application.port.out.AuthorizationCodeStorePort;
 import dev.tessera.iam.application.port.out.ClientAssertionVerifierPort;
@@ -313,6 +315,24 @@ public class UseCaseProducer {
         return new IntrospectService(
                 clients, secretVerifier, keySource, assertionVerifier, refreshStore, accessTokens, clock, profiles,
                 oidc.issuer());
+    }
+
+    /**
+     * The UserInfo endpoint (OpenID Connect Core 1.0 §5.3): the same access-token verifier as
+     * introspection, the same DPoP proof validator (and so the same replay store) as the token
+     * endpoint, and the realm's scopes through the profile check.
+     */
+    @Produces
+    @ApplicationScoped
+    UserInfoUseCase userInfoUseCase(
+            AccessTokenIntrospectorPort accessTokens,
+            DpopProofValidatorPort dpop,
+            ClientRepositoryPort clients,
+            UserProfilePort userProfiles,
+            ClientProfileCheck profiles,
+            Clock clock,
+            OidcDiscoveryConfig oidc) {
+        return new UserInfoService(accessTokens, dpop, clients, userProfiles, profiles, clock, oidc.issuer());
     }
 
     @Produces

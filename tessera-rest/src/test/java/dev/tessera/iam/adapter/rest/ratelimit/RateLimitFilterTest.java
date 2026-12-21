@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Test;
  */
 @QuarkusTest
 @TestProfile(RateLimitFilterTest.Profile.class)
-@DisplayName("RateLimitFilter — ingress throttling on /authorize and /token")
+@DisplayName("RateLimitFilter — ingress throttling on /authorize, /token and /userinfo")
 class RateLimitFilterTest {
 
     /** capacity 3, negligible refill — so a 4th request in a burst is always refused. */
@@ -86,6 +86,20 @@ class RateLimitFilterTest {
     }
 
     @Test
+    @DisplayName("/userinfo: the 4th request in a burst from one address is 429")
+    void userInfoThrottled() {
+        String tenant = UUID.randomUUID().toString();
+        for (int i = 0; i < 3; i++) {
+            userInfo(tenant).then().statusCode(401);
+        }
+        userInfo(tenant).then().statusCode(429)
+                .contentType("application/problem+json")
+                .header("Retry-After", Matchers.notNullValue());
+        // Another tenant keeps its own allowance.
+        userInfo(UUID.randomUUID().toString()).then().statusCode(401);
+    }
+
+    @Test
     @DisplayName("/token client_credentials: the limit is per client, so a drained client leaves another fresh")
     void clientCredentialsThrottledPerClient() {
         String tenant = UUID.randomUUID().toString();
@@ -112,6 +126,10 @@ class RateLimitFilterTest {
                 .header("X-Tenant-Id", tenant)
                 .queryParam("client_id", clientId)
                 .when().get("/authorize");
+    }
+
+    private static io.restassured.response.Response userInfo(String tenant) {
+        return given().header("X-Tenant-Id", tenant).when().get("/userinfo");
     }
 
     private static io.restassured.response.Response postToken(String tenant, String basicAuth) {
