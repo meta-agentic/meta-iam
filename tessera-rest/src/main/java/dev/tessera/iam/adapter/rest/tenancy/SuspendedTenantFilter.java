@@ -19,10 +19,10 @@ import org.jboss.resteasy.reactive.server.ServerRequestFilter;
  *
  * <p>It runs after {@link TenantResolutionFilter}, which binds the realm, and only on endpoints
  * marked {@link RefusesSuspendedTenant}: discovery and the key set keep answering a suspended tenant,
- * and {@code /token}, {@code /introspect} and {@code /revoke} apply the rule their own way. An
- * unregistered tenant passes here and is refused at {@code /token}; answering it {@code 404} on every
- * endpoint comes with the realm registry. An unreadable registry fails the request, which the edge
- * answers with {@code 503}, never a default.
+ * and {@code /token}, {@code /introspect}, {@code /revoke} and {@code /userinfo} apply the rule their
+ * own way. An unregistered tenant passes here and is refused at {@code /token}; answering it
+ * {@code 404} on every endpoint comes with the realm registry. An unreadable registry fails the
+ * request, which the edge answers with {@code 503}, never a default.
  */
 public class SuspendedTenantFilter {
 

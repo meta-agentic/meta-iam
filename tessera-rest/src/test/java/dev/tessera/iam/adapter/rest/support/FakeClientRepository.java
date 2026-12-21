@@ -16,6 +16,7 @@ import dev.tessera.iam.domain.client.grant.GrantType;
 import dev.tessera.iam.domain.client.grant.RefreshToken;
 import dev.tessera.iam.domain.tenancy.RealmKey;
 import jakarta.enterprise.context.ApplicationScoped;
+import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -122,6 +123,44 @@ public class FakeClientRepository implements ClientRepositoryPort {
     /** A public code-grant client registered for no resource: it obtains no token for a person. */
     public static final String NO_AUDIENCE_CLIENT_ID = "public-no-audience";
 
+    /**
+     * The UserInfo endpoint as a resource (ADR-IAM-009 D3): the audience a person's token names to be
+     * read at {@code /userinfo}.
+     */
+    public static final String USERINFO = "https://issuer.test.example/userinfo";
+    /** A public client whose person tokens are for {@link #USERINFO}: DPoP-bound. */
+    public static final String USERINFO_SPA_CLIENT_ID = "userinfo-spa";
+    /**
+     * A secret confidential client on {@code mtls} whose person tokens, and whose
+     * {@code client_credentials} tokens, are for {@link #USERINFO}.
+     */
+    public static final String USERINFO_WEB_CLIENT_ID = "userinfo-web";
+    /**
+     * A public client like {@link #USERINFO_SPA_CLIENT_ID} whose registration a test changes after a
+     * token was issued: its {@code grants_valid_after} and its registered person scopes.
+     */
+    public static final String USERINFO_MUTABLE_CLIENT_ID = "userinfo-mutable";
+    private static final ClientId USERINFO_SPA_IDENTITY = ClientId.generate();
+    private static final ClientId USERINFO_MUTABLE_IDENTITY = ClientId.generate();
+    private static volatile Instant mutableGrantsValidAfter;
+    private static volatile Set<String> mutableUserScopes = USER_SCOPES;
+
+    /** From now on, {@link #USERINFO_MUTABLE_CLIENT_ID} refuses grants issued before {@code after}. */
+    public static void revokeMutableClientGrants(Instant after) {
+        mutableGrantsValidAfter = after;
+    }
+
+    /** From now on, {@link #USERINFO_MUTABLE_CLIENT_ID} registers only {@code scopes} for a person. */
+    public static void narrowMutableClientScopes(Set<String> scopes) {
+        mutableUserScopes = Set.copyOf(scopes);
+    }
+
+    /** {@link #USERINFO_MUTABLE_CLIENT_ID} as it was registered. */
+    public static void resetMutableClient() {
+        mutableGrantsValidAfter = null;
+        mutableUserScopes = USER_SCOPES;
+    }
+
     /** The redirect URI the flow tests use; registered for every fake client. */
     public static final String REDIRECT_URI = "https://client.example/callback";
     private static final Set<String> REDIRECTS = Set.of(REDIRECT_URI);
@@ -167,6 +206,14 @@ public class FakeClientRepository implements ClientRepositoryPort {
             case BASIC_ONLY_CLIENT_ID -> byMethod(realm, ClientAuthMethod.CLIENT_SECRET_BASIC);
             case POST_ONLY_CLIENT_ID -> byMethod(realm, ClientAuthMethod.CLIENT_SECRET_POST);
             case MTLS_WITH_SECRET_CLIENT_ID -> byMethod(realm, ClientAuthMethod.MTLS);
+            case USERINFO_SPA_CLIENT_ID -> new PublicClient(
+                    USERINFO_SPA_IDENTITY, realm, CODE_GRANT, REDIRECTS, Set.of(), null, USER_SCOPES, Set.of(USERINFO));
+            case USERINFO_WEB_CLIENT_ID -> new ConfidentialClient(CONFIDENTIAL_IDENTITY, realm,
+                    Set.of(new AuthorizationCode(), new ClientCredentials()), ClientAuthMethod.CLIENT_SECRET_POST,
+                    REDIRECTS, MACHINE_SCOPES, Set.of(USERINFO), MACHINE_ROLES, Set.of(), null, USER_SCOPES,
+                    Set.of(USERINFO), null, SenderConstraint.MTLS);
+            case USERINFO_MUTABLE_CLIENT_ID -> new PublicClient(USERINFO_MUTABLE_IDENTITY, realm, CODE_GRANT, REDIRECTS,
+                    Set.of(), null, mutableUserScopes, Set.of(USERINFO), mutableGrantsValidAfter);
             case ACME_THEME_CLIENT_ID -> themed(realm, "acme");
             case ZENITH_THEME_CLIENT_ID -> themed(realm, "zenith");
             case MISSING_THEME_CLIENT_ID -> themed(realm, "gone");
