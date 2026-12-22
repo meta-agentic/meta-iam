@@ -65,8 +65,8 @@
     <junixsocket.version>2.11.1</junixsocket.version>
     <jandex-maven-plugin.version>3.6.1</jandex-maven-plugin.version>
     <maven-compiler-plugin.version>3.16.0</maven-compiler-plugin.version>
-    <maven-surefire-plugin.version>3.6.1</maven-surefire-plugin.version>
-    <maven-failsafe-plugin.version>3.6.1</maven-failsafe-plugin.version>
+    <maven-surefire-plugin.version>3.7.0</maven-surefire-plugin.version>
+    <maven-failsafe-plugin.version>3.7.0</maven-failsafe-plugin.version>
 
     <!--
       Security tooling. dependency-check lives in the on-demand `owasp` profile
@@ -74,7 +74,7 @@
       build. nvd.api.key is empty by default and supplied by CI from the
       NVD_API_KEY secret to lift the anonymous NVD rate limit.
     -->
-    <dependency-check-maven.version>13.0.0</dependency-check-maven.version>
+    <dependency-check-maven.version>13.1.0</dependency-check-maven.version>
     <nvd.api.key></nvd.api.key>
 
     <!-- Release-profile plugins (inactive during normal builds). -->
