@@ -11,7 +11,6 @@ import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.hamcrest.Matchers;
@@ -30,6 +29,7 @@ class ClientCredentialsFlowTest extends AuthorizationCodeFlowSupport {
     private static final String CLIENT = FakeClientRepository.MACHINE_CLIENT_ID;
     private static final String SECRET = FakeClientSecretVerifier.CORRECT_SECRET;
     private static final String MACHINE_TENANT = FakeClientRepository.MACHINE_TENANT;
+    private static final String MULTI = FakeClientRepository.MULTI_AUDIENCE_CLIENT_ID;
 
     private static RequestSpecification request(String tenant) {
         return given().config(noFollow())
@@ -50,7 +50,7 @@ class ClientCredentialsFlowTest extends AuthorizationCodeFlowSupport {
 
     @Test
     @SuppressWarnings("unchecked")
-    @DisplayName("client_secret_basic: a token for the client itself, with its scopes, audiences, roles and tenant")
+    @DisplayName("client_secret_basic: a token for the client itself, with its scopes, its one audience, roles and tenant")
     void issuesATokenWithBasicAuthentication() {
         Response response = withBasic(MACHINE_TENANT, CLIENT, SECRET);
         response.then().statusCode(200)
@@ -71,8 +71,8 @@ class ClientCredentialsFlowTest extends AuthorizationCodeFlowSupport {
                 .containsEntry("roles", FakeClientRepository.MACHINE_ROLES)
                 .containsEntry("realm_tenant", MACHINE_TENANT)
                 .containsEntry("realm_baseline", new UUID(0L, 0L).toString());
-        assertThat((List<Object>) claims.get("aud"))
-                .containsExactlyElementsOf(List.copyOf(FakeClientRepository.MACHINE_AUDIENCES));
+        // The client's only registered audience, as a single string (ADR-IAM-009 rule A1).
+        assertThat(claims.get("aud")).isEqualTo(FakeClientRepository.ORDERS_API);
         assertThat((Map<String, Object>) claims.get("cnf"))
                 .containsEntry("x5t#S256", TestClientCertificate.X5T_S256);
     }
@@ -91,11 +91,11 @@ class ClientCredentialsFlowTest extends AuthorizationCodeFlowSupport {
     void scopeAndResourceNarrowButNeverWiden() {
         Response narrowed = request(MACHINE_TENANT).header("Authorization", basic(CLIENT, SECRET))
                 .formParam("scope", "orders.read")
-                .formParam("resource", "https://orders.example")
+                .formParam("resource", FakeClientRepository.ORDERS_API)
                 .when().post("/token");
         narrowed.then().statusCode(200).body("scope", Matchers.equalTo("orders.read"));
         assertThat(jsonPart(narrowed.jsonPath().getString("access_token"), 1))
-                .containsEntry("aud", "https://orders.example");
+                .containsEntry("aud", FakeClientRepository.ORDERS_API);
 
         request(MACHINE_TENANT).header("Authorization", basic(CLIENT, SECRET)).formParam("scope", "admin")
                 .when().post("/token")
@@ -104,6 +104,79 @@ class ClientCredentialsFlowTest extends AuthorizationCodeFlowSupport {
                 .formParam("resource", "https://elsewhere.example")
                 .when().post("/token")
                 .then().statusCode(400).body("error", Matchers.equalTo("invalid_target"));
+        request(MACHINE_TENANT).header("Authorization", basic(CLIENT, SECRET))
+                .formParam("resource", ISSUER)
+                .when().post("/token")
+                .then().statusCode(400).body("error", Matchers.equalTo("invalid_target"));
+    }
+
+    private static Response multiAudience(String... resources) {
+        RequestSpecification spec = request(MACHINE_TENANT).header("Authorization", basic(MULTI, SECRET));
+        for (String resource : resources) {
+            spec = spec.formParam("resource", resource);
+        }
+        return spec.when().post("/token");
+    }
+
+    @Test
+    @DisplayName("A1: a client registered for several audiences that names none gets invalid_target and no token")
+    void severalAudiencesWithoutResourceIsInvalidTarget() {
+        multiAudience().then().statusCode(400)
+                .header("Cache-Control", "no-store")
+                .body("error", Matchers.equalTo("invalid_target"))
+                .body("access_token", Matchers.nullValue());
+    }
+
+    @Test
+    @DisplayName("A1: a client registered for several audiences that names one gets a token for that one alone")
+    void severalAudiencesNamingOneGetsThatOne() {
+        for (String resource : FakeClientRepository.MULTI_AUDIENCES) {
+            Response response = multiAudience(resource);
+            response.then().statusCode(200);
+            assertThat(jsonPart(response.jsonPath().getString("access_token"), 1)).containsEntry("aud", resource);
+        }
+    }
+
+    @Test
+    @DisplayName("A1: two resources are invalid_target, even when both are registered")
+    void twoResourcesAreInvalidTarget() {
+        multiAudience(FakeClientRepository.MULTI_AUDIENCES.toArray(String[]::new)).then().statusCode(400)
+                .body("error", Matchers.equalTo("invalid_target"))
+                .body("access_token", Matchers.nullValue());
+        multiAudience(FakeClientRepository.ORDERS_API, "https://elsewhere.example").then().statusCode(400)
+                .body("error", Matchers.equalTo("invalid_target"));
+        multiAudience("https://elsewhere.example").then().statusCode(400)
+                .body("error", Matchers.equalTo("invalid_target"));
+        multiAudience(ISSUER).then().statusCode(400)
+                .body("error", Matchers.equalTo("invalid_target"));
+    }
+
+    @Test
+    @DisplayName("introspection: a token for one API is inactive to another API's resource server, active to its own")
+    void tokenForOneApiIsInactiveToAnother() {
+        String forOrders = multiAudience(FakeClientRepository.ORDERS_API).jsonPath().getString("access_token");
+        String forUserApi = multiAudience(FakeClientRepository.USER_API).jsonPath().getString("access_token");
+
+        // The resource server USER_API (confidential-web) is not the token's audience and the token
+        // was not issued to it: active:false and nothing else (RFC 7662 §2.2).
+        introspectAsUserApi(forOrders).then().statusCode(200)
+                .body("active", Matchers.is(false))
+                .body("sub", Matchers.nullValue())
+                .body("aud", Matchers.nullValue());
+        // The same caller sees the token that names it.
+        introspectAsUserApi(forUserApi).then().statusCode(200)
+                .body("active", Matchers.is(true))
+                .body("aud", Matchers.equalTo(FakeClientRepository.USER_API));
+    }
+
+    private static Response introspectAsUserApi(String token) {
+        return given().config(noFollow())
+                .header("X-Tenant-Id", MACHINE_TENANT)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("token", token)
+                .formParam("client_id", FakeClientRepository.CONFIDENTIAL_CLIENT_ID)
+                .formParam("client_secret", SECRET)
+                .when().post("/introspect");
     }
 
     @Test

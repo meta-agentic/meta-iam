@@ -169,6 +169,17 @@ Accumulating toward the first release, `26.1.0 "Andromeda"`.
   refused, and refresh tokens issued earlier mint nothing for a person. Migration V19 adds
   `oauth_client.user_audiences` (not null, empty), `oauth_client.resource_identifier` and
   `refresh_token_family.granted_resources` (both nullable).
+- **A `client_credentials` token names exactly one audience (ADR-IAM-009 rule A1).** The client's
+  registered `audiences` are the candidates, chosen by the same domain rule as the code grant
+  (`ResourceIndicators.clientAudience`): at most one `resource`, which must be registered and is
+  never the issuer; with none, the client's only audience. A client registered for several that
+  names none, or a request naming two or more, is `400 invalid_target` and nothing is signed, where
+  it used to get every registered or named audience in `aud`. A client with no registered audience
+  is still `unauthorized_client`. **Breaking:** a client registered for several audiences must now
+  send exactly one `resource` on every request. Operators find such clients by a multi-valued
+  `oauth_client.audiences` (more than one whitespace-separated entry, for example
+  `WHERE audiences ~ '\S\s+\S'`); have each send `resource`, or register it for the one API it
+  calls.
 - **A client's sender constraint is registration data (ADR-IAM-009 D1).** Each client is `dpop`,
   `mtls` or `none`, and one rule decides the binding on the authorization-code and
   `client_credentials` grants: a `dpop` client's token carries `cnf.jkt` and `token_type` `DPoP`

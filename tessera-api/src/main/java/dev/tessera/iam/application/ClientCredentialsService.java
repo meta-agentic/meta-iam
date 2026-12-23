@@ -18,6 +18,7 @@ import dev.tessera.iam.domain.authflow.ClaimContributor;
 import dev.tessera.iam.domain.authflow.Subject;
 import dev.tessera.iam.domain.client.Client;
 import dev.tessera.iam.domain.client.ConfidentialClient;
+import dev.tessera.iam.domain.client.ResourceIndicators;
 import dev.tessera.iam.domain.client.grant.ClientCredentials;
 import dev.tessera.iam.domain.token.ClaimSet;
 import dev.tessera.iam.domain.tenancy.ScopeCatalogue;
@@ -48,9 +49,11 @@ import java.util.Set;
  *       the client is registered for it. With none requested it is granted all its registered
  *       scopes (RFC 6749 §3.3, the pre-defined default), which must lie within the catalogue too:
  *       a default the realm does not serve is refused, never narrowed silently;</li>
- *   <li>every {@code resource} indicator names one of its registered audiences
- *       ({@code invalid_target}, RFC 8707): an indicator can narrow the audience, never widen it,
- *       and a client with no registered audience is issued no token, because {@code aud} is never
+ *   <li>the token names exactly one of its registered audiences, by rule A1 of ADR-IAM-009 D3
+ *       through {@link ResourceIndicators#clientAudience} ({@code invalid_target}, RFC 8707): at
+ *       most one {@code resource}, which must be registered; with none, the client's only
+ *       audience, and a client registered for several must name one. A client with no registered
+ *       audience is issued no token ({@code unauthorized_client}), because {@code aud} is never
  *       the issuer;</li>
  *   <li>the token is bound as the client's registered mode requires, by the same
  *       {@link SenderConstraintResolver} as the authorization-code path (ADR-IAM-009 D1): a DPoP
@@ -161,15 +164,16 @@ public final class ClientCredentialsService implements ClientCredentialsUseCase 
             return failed(AuthorizationError.UNAUTHORIZED_CLIENT,
                     "the client has no registered audience");
         }
-        Set<String> audience = new LinkedHashSet<>(command.resources());
-        if (audience.isEmpty()) {
-            audience = client.audiences();
-        } else if (!client.audiences().containsAll(audience)) {
-            return failed(AuthorizationError.INVALID_TARGET,
-                    "a requested resource is not an audience of the client");
+        // Rule A1 (ADR-IAM-009 D3), as on the code grant: one audience, never the issuer; a choice
+        // the rule cannot make is invalid_target, and nothing is signed.
+        Set<String> named;
+        switch (ResourceIndicators.clientAudience(client.audiences(), command.resources(), issuer)) {
+            case ResourceIndicators.Outcome.Granted chosen -> named = chosen.resources();
+            case ResourceIndicators.Outcome.Refused refused -> {
+                return failed(AuthorizationError.INVALID_TARGET, refused.description());
+            }
         }
         Set<String> granted = scopes;
-        Set<String> named = audience;
         Instant now = clock.instant();
         SenderConstraintResolver.Request binding = new SenderConstraintResolver.Request(
                 command.realm(), command.clientId(), SenderConstraintEventPort.Grant.CLIENT_CREDENTIALS, profile,

@@ -78,4 +78,29 @@ class ResourceIndicatorsTest {
         assertThat(ResourceIndicators.audience(Set.of(ISSUER), Set.of(ISSUER), List.of(ISSUER), ISSUER))
                 .isInstanceOf(ResourceIndicators.Outcome.Refused.class);
     }
+
+    @Test
+    @DisplayName("client_credentials: the registered audiences are the candidates, and A1 chooses one of them")
+    void clientAudience() {
+        assertThat(granted(ResourceIndicators.clientAudience(Set.of(A), List.of(), ISSUER))).containsExactly(A);
+        assertThat(granted(ResourceIndicators.clientAudience(Set.of(A), List.of(A), ISSUER))).containsExactly(A);
+        assertThat(granted(ResourceIndicators.clientAudience(Set.of(A, B), List.of(B), ISSUER))).containsExactly(B);
+        assertThat(ResourceIndicators.clientAudience(Set.of(A, B), List.of(), ISSUER))
+                .as("several audiences and none named: list order never decides")
+                .isInstanceOf(ResourceIndicators.Outcome.Refused.class);
+        assertThat(ResourceIndicators.clientAudience(Set.of(A, B), List.of(A, B), ISSUER))
+                .as("more than one named, each registered")
+                .isInstanceOf(ResourceIndicators.Outcome.Refused.class);
+        assertThat(ResourceIndicators.clientAudience(Set.of(A), List.of(B), ISSUER))
+                .as("a resource the client is not registered for")
+                .isInstanceOf(ResourceIndicators.Outcome.Refused.class);
+        assertThat(ResourceIndicators.clientAudience(Set.of(A, ISSUER), List.of(ISSUER), ISSUER))
+                .as("the issuer, even if it were registered")
+                .isInstanceOf(ResourceIndicators.Outcome.Refused.class);
+        assertThat(granted(ResourceIndicators.clientAudience(Set.of(A, ISSUER), List.of(), ISSUER)))
+                .as("the issuer is no candidate, so it does not make a second one")
+                .containsExactly(A);
+        assertThat(ResourceIndicators.clientAudience(Set.of(), List.of(), ISSUER))
+                .isInstanceOf(ResourceIndicators.Outcome.Refused.class);
+    }
 }
