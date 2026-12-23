@@ -72,8 +72,9 @@ public class FakeClientRepository implements ClientRepositoryPort {
     public static final ClientId MACHINE_IDENTITY =
             new ClientId(UUID.fromString("00000000-0000-0000-0000-0000000000e0"));
     public static final Set<String> MACHINE_SCOPES = new LinkedHashSet<>(List.of("orders.read", "orders.write"));
-    public static final Set<String> MACHINE_AUDIENCES =
-            new LinkedHashSet<>(List.of("https://orders.example", "https://billing.example"));
+    /** The one API the machine and workload clients are registered for: their tokens name it with no {@code resource}. */
+    public static final String ORDERS_API = "https://orders.example";
+    public static final Set<String> MACHINE_AUDIENCES = Set.of(ORDERS_API);
     public static final List<String> MACHINE_ROLES = List.of("ops", "reader");
 
     /** A {@code client_credentials} client of {@link #MACHINE_TENANT} that authenticates by {@code private_key_jwt}. */
@@ -113,6 +114,17 @@ public class FakeClientRepository implements ClientRepositoryPort {
     /** The one resource every code-grant client may obtain tokens for (ADR-IAM-009 D3). */
     public static final String USER_API = "https://api.client.example";
     public static final Set<String> USER_AUDIENCES = Set.of(USER_API);
+
+    /**
+     * A {@code client_credentials} client of {@link #MACHINE_TENANT} registered for two audiences,
+     * {@link #ORDERS_API} and {@link #USER_API}, so it must name one with {@code resource} (ADR-IAM-009
+     * rule A1). {@link #USER_API} is the resource {@link #CONFIDENTIAL_CLIENT_ID} is, so introspection
+     * by that client tells a token for one from a token for the other.
+     */
+    public static final String MULTI_AUDIENCE_CLIENT_ID = "multi-audience-service";
+    public static final ClientId MULTI_AUDIENCE_IDENTITY =
+            new ClientId(UUID.fromString("00000000-0000-0000-0000-0000000000e1"));
+    public static final Set<String> MULTI_AUDIENCES = new LinkedHashSet<>(List.of(ORDERS_API, USER_API));
 
     /** A public client with the code and refresh grants registered for two resources. */
     public static final String TWO_RESOURCE_CLIENT_ID = "public-two-resources";
@@ -198,6 +210,10 @@ public class FakeClientRepository implements ClientRepositoryPort {
             case MACHINE_CLIENT_ID -> MACHINE_TENANT.equals(realm.tenant().value().toString())
                     ? mtls(MACHINE_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,
                             ClientAuthMethod.CLIENT_SECRET_BASIC, Set.of(), MACHINE_SCOPES, MACHINE_AUDIENCES, MACHINE_ROLES)
+                    : null;
+            case MULTI_AUDIENCE_CLIENT_ID -> MACHINE_TENANT.equals(realm.tenant().value().toString())
+                    ? mtls(MULTI_AUDIENCE_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,
+                            ClientAuthMethod.CLIENT_SECRET_BASIC, Set.of(), MACHINE_SCOPES, MULTI_AUDIENCES, MACHINE_ROLES)
                     : null;
             case KEYED_CLIENT_ID -> MACHINE_TENANT.equals(realm.tenant().value().toString())
                     ? mtls(KEYED_IDENTITY, realm, ONLY_CLIENT_CREDENTIALS,

@@ -60,7 +60,10 @@ class ClientCredentialsServiceTest {
     private static final Instant NOW = Instant.parse("2026-10-21T10:00:00Z");
     private static final Duration TTL = Duration.ofMinutes(5);
     private static final Set<GrantType> CC = Set.of(new ClientCredentials());
-    private static final Set<String> AUDIENCES = Set.of("https://orders.example", "https://billing.example");
+    private static final String ORDERS = "https://orders.example";
+    private static final String BILLING = "https://billing.example";
+    /** The one audience most clients here are registered for. */
+    private static final Set<String> AUDIENCES = Set.of(ORDERS);
 
     private final AtomicReference<ClaimSet> signed = new AtomicReference<>();
     private final AtomicInteger verifierCalls = new AtomicInteger();
@@ -76,7 +79,7 @@ class ClientCredentialsServiceTest {
 
     /** Every client lives in tenant A only: the registry is realm-scoped like the real one. */
     private Map<String, Client> clientsOfTenantA() {
-        return Map.of(
+        Map<String, Client> clients = new java.util.HashMap<>(Map.of(
                 "service", confidential("service", CC, new LinkedHashSet<>(List.of("orders.read", "orders.write")), AUDIENCES,
                         ClientAuthMethod.CLIENT_SECRET_POST),
                 "code-only", confidential("code-only", Set.of(new AuthorizationCode()), Set.of("orders.read"),
@@ -94,7 +97,11 @@ class ClientCredentialsServiceTest {
                         Set.of("orders.read"), AUDIENCES, List.of(), Set.of(), null, Set.of(), Set.of(), null,
                         SenderConstraint.DPOP),
                 "dpop-service", bound("dpop-service", SenderConstraint.DPOP),
-                "mtls-service", bound("mtls-service", SenderConstraint.MTLS));
+                "mtls-service", bound("mtls-service", SenderConstraint.MTLS)));
+        // Registered for two audiences, so rule A1 needs a resource to choose one.
+        clients.put("multi-audience", confidential("multi-audience", CC, Set.of("orders.read"),
+                new LinkedHashSet<>(List.of(ORDERS, BILLING)), ClientAuthMethod.CLIENT_SECRET_POST));
+        return clients;
     }
 
     /**
@@ -210,8 +217,7 @@ class ClientCredentialsServiceTest {
     }
 
     @Test
-    @SuppressWarnings("unchecked")
-    @DisplayName("a registered client gets a token for itself: sub = client_id, its scopes, audiences, roles, tenant")
+    @DisplayName("a registered client gets a token for itself: sub = client_id, its scopes, audience, roles, tenant")
     void issuesATokenForTheClient() {
         TokenResult result = issue("service", SECRET, null, List.of());
 
@@ -233,9 +239,9 @@ class ClientCredentialsServiceTest {
                 .containsEntry("realm_baseline", TENANT_A.baseline().value().toString())
                 .containsEntry("iat", NOW.getEpochSecond())
                 .containsEntry("exp", NOW.plus(TTL).getEpochSecond())
+                // Its one registered audience, as a single string (RFC 9068 §2.2, RFC 7519 §4.1.3).
+                .containsEntry("aud", ORDERS)
                 .doesNotContainKey("cnf");
-        assertThat((List<Object>) claims.get("aud")).containsExactlyInAnyOrderElementsOf(List.copyOf(AUDIENCES))
-                .doesNotContain(ISSUER);
     }
 
     @Test
@@ -290,14 +296,61 @@ class ClientCredentialsServiceTest {
     }
 
     @Test
-    @DisplayName("a resource indicator narrows aud to it; one outside the registration is invalid_target (RFC 8707)")
-    void resourceNarrowsButNeverWidens() {
-        assertThat(issue("service", SECRET, null, List.of("https://orders.example")))
-                .isInstanceOf(TokenResult.Issued.class);
-        assertThat(signed.get().claims()).containsEntry("aud", "https://orders.example");
-        assertFailed(issue("service", SECRET, null, List.of("https://orders.example", "https://other.example")),
-                AuthorizationError.INVALID_TARGET);
+    @DisplayName("A1: a client with one audience may name it; any other resource, or the issuer, is invalid_target")
+    void singleAudienceClientMayNameIt() {
+        assertThat(issue("service", SECRET, null, List.of(ORDERS))).isInstanceOf(TokenResult.Issued.class);
+        assertThat(signed.get().claims()).containsEntry("aud", ORDERS);
+
+        signed.set(null);
+        assertFailed(issue("service", SECRET, null, List.of("https://other.example")), AuthorizationError.INVALID_TARGET);
         assertFailed(issue("service", SECRET, null, List.of(ISSUER)), AuthorizationError.INVALID_TARGET);
+        assertThat(signed.get()).as("nothing was signed for a refused resource").isNull();
+    }
+
+    @Test
+    @DisplayName("A1: a client with several audiences and no resource is invalid_target, and nothing is signed")
+    void severalAudiencesNeedAResource() {
+        TokenResult result = issue("multi-audience", SECRET, null, List.of());
+
+        assertThat(result).isInstanceOfSatisfying(TokenResult.Failed.class, failed -> {
+            assertThat(failed.error()).isEqualTo(AuthorizationError.INVALID_TARGET);
+            assertThat(failed.description()).contains("name one with the resource parameter");
+        });
+        assertThat(signed.get()).as("list order never decides the audience").isNull();
+    }
+
+    @Test
+    @DisplayName("A1: a client with several audiences that names one gets a token for that one alone")
+    void severalAudiencesNamingOne() {
+        assertThat(issue("multi-audience", SECRET, null, List.of(BILLING))).isInstanceOf(TokenResult.Issued.class);
+        assertThat(signed.get().claims()).containsEntry("aud", BILLING);
+
+        assertThat(issue("multi-audience", SECRET, null, List.of(ORDERS))).isInstanceOf(TokenResult.Issued.class);
+        assertThat(signed.get().claims()).containsEntry("aud", ORDERS);
+    }
+
+    @Test
+    @DisplayName("A1: two or more resources are invalid_target, even when each is registered")
+    void moreThanOneResourceIsRefused() {
+        TokenResult result = issue("multi-audience", SECRET, null, List.of(ORDERS, BILLING));
+
+        assertThat(result).isInstanceOfSatisfying(TokenResult.Failed.class, failed -> {
+            assertThat(failed.error()).isEqualTo(AuthorizationError.INVALID_TARGET);
+            assertThat(failed.description()).contains("at most one resource");
+        });
+        assertFailed(issue("multi-audience", SECRET, null, List.of(ORDERS, "https://other.example")),
+                AuthorizationError.INVALID_TARGET);
+        assertFailed(issue("service", SECRET, null, List.of(ORDERS, ORDERS)), AuthorizationError.INVALID_TARGET);
+        assertThat(signed.get()).as("nothing was signed").isNull();
+    }
+
+    @Test
+    @DisplayName("A1: with several audiences, an unregistered resource or the issuer is still invalid_target")
+    void severalAudiencesNeverWiden() {
+        assertFailed(issue("multi-audience", SECRET, null, List.of("https://other.example")),
+                AuthorizationError.INVALID_TARGET);
+        assertFailed(issue("multi-audience", SECRET, null, List.of(ISSUER)), AuthorizationError.INVALID_TARGET);
+        assertThat(signed.get()).isNull();
     }
 
     @Test
