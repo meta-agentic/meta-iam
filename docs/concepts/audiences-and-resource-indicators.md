@@ -31,15 +31,16 @@ The rules live in `tessera-domain/src/main/java/dev/tessera/iam/domain/client/Re
 
 `TokenService` applies A1 on the code grant, and `RefreshService` applies A2 before anything rotates.
 
-### Tokens for the client itself: `client_credentials` (Built, differs from the record)
+### Tokens for the client itself: `client_credentials` (Built)
 
-`ClientCredentialsService` (`tessera-api/src/main/java/dev/tessera/iam/application/ClientCredentialsService.java`):
+`ClientCredentialsService` (`tessera-api/src/main/java/dev/tessera/iam/application/ClientCredentialsService.java`) applies rule A1 through the same domain rule, `ResourceIndicators.clientAudience`. There is no grant, so the candidates are the client's registered `audiences`, minus the issuer:
 
 - A client with no registered `audiences` gets no token (`unauthorized_client`).
-- A request with `resource` values must name only registered audiences, otherwise `invalid_target`. The token's `aud` is **every** value named.
-- A request with **no** `resource` gets **every** registered audience in `aud`.
+- If the request names one resource, it must be one of them. An unregistered resource, or the issuer, is `invalid_target`.
+- If it names none, the client must have exactly one audience, which the token names. A client registered for several that names none is `invalid_target`: the order of the list never chooses.
+- Naming two or more is `invalid_target`, even when each is registered.
 
-> **Code and record differ.** The ADR-IAM-009 rule table says a `client_credentials` token names one of its audiences, chosen by rule A1, and the record itself notes that "today a request with no `resource` gets them all". [ADR-IAM-010](../adr/ADR-IAM-010-security-floor-and-tenant-profiles.md) D1's one-audience row covers tokens for a person. Until this changes, register a `client_credentials` client with only the audiences it needs, or have it always send one `resource`.
+The token's `aud` is therefore always **one** resource, as for a token for a person. Each refusal signs nothing.
 
 ### The client's own resource identifier
 
@@ -54,5 +55,5 @@ There is no property: the lists are registration data, written through the [oper
 ## What a client must do
 
 - **On the code flow:** send `resource` at `/authorize` to narrow the grant to the APIs this sign-in needs. At `/token` and on refresh, send one `resource` when the grant holds several, and expect a token for exactly that one. To call several APIs, refresh once per API.
-- **On `client_credentials`:** send `resource` naming the API. Today, leaving it out yields a token for every registered audience.
+- **On `client_credentials`:** send one `resource` naming the API. A client registered for one audience may leave it out; one registered for several must send it, and gets `invalid_target` without it. To call several APIs, request one token per API.
 - **A resource server** must check that `aud` contains its own identifier (RFC 9068 §4) and refuse any other token.

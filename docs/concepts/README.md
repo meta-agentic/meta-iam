@@ -48,12 +48,12 @@ Related material elsewhere in the repository:
 
 ## Where the code and the records differ
 
-Each page describes the code. These are the places where an approved or accepted record says something else. Each is a gap the record already plans to close, or one it does not mention.
+Each page describes the code. These are the places where an approved or accepted record says something else. Each is a gap the record already plans to close, or one it does not mention. A row whose gap has closed stays, marked **Closed** with the date, so that the numbers do not move.
 
 | # | Record says | Code does today | Page |
 |---|---|---|---|
 | 1 | [ADR-IAM-009](../adr/ADR-IAM-009-sender-constraint-refresh-binding-and-audience.md) D2 and [ADR-IAM-010](../adr/ADR-IAM-010-security-floor-and-tenant-profiles.md) D1 ("Refresh"): a refresh proves the family's binding, and the new access token keeps `cnf`, `token_type` and the granted scope | The refresh grant does not read the client's mode. It mints an unbound `Bearer` access token with an empty `scope` for every client (`RefreshService`, the "NOTE (follow-up)" comment) | [Refresh tokens](refresh-tokens.md) |
-| 2 | ADR-IAM-009 rule table (the paragraph after it): a `client_credentials` token names one of the client's `audiences`, by rule A1 | A `client_credentials` request with no `resource` gets every registered audience. One that names several gets all of them, if each is registered (`ClientCredentialsService`). The record notes this as "today" | [Audiences](audiences-and-resource-indicators.md) |
+| 2 | ADR-IAM-009 rule table (the paragraph after it): a `client_credentials` token names one of the client's `audiences`, by rule A1 | **Closed** (2026-12-23). The code does this: `ClientCredentialsService` chooses through `ResourceIndicators.clientAudience`, and the record's status log records it | [Audiences](audiences-and-resource-indicators.md) |
 | 3 | ADR-IAM-010 D1 ("Sign-in"): `POST /login` and `iam.subject.trust-header` are removed | Both still exist: `LoginResource` serves `POST /login`, and `iam.subject.trust-header` is in `application.properties`, default `false` | [Security floor](security-floor-and-profiles.md) |
 | 4 | [ADR-IAM-011](../adr/ADR-IAM-011-realm-chosen-by-issuer-url.md) D1 to D5: the issuer URL alone chooses the realm, and no header does | No part of it is built. The realm comes from `X-Tenant-Id` and `X-Baseline-Id`, or from `iam.tenancy.fixed-tenant`, and one issuer (`iam.oidc.issuer`) serves every realm. Only the first half of its step 0 is in the code: refresh compares the token's realm before it rotates anything | [Realms](realms-and-issuer.md) |
 | 5 | [ADR-IAM-007](../adr/ADR-IAM-007-token-exchange-and-agent-delegation-profile.md) and its Amendment 1: token exchange, `act`, lineage, and a back-end-for-frontend marked as an agent | Not built. The token-exchange grant is excluded at compile time (`GrantType`) | [Delegation](delegation-and-act.md) |
